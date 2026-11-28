@@ -305,10 +305,21 @@ class FacturacionFlow:
         datos=[r for r in revision['comprobantes'] if r['fila'] in filas and r['estado']=='resumen_arca']
         if len(datos)!=len(filas):
             return
+        if any(not r.get('emisor_cuit') or not r.get('receptor_nombre') for r in datos):
+            await msg.reply_text('Este resumen no identifica todos los nombres y documentos para confirmar. Volvé a verificar el Excel original.')
+            return
+        detalle=cargar('contabot_facturacion').detalle_emision
         nonce=secrets.token_urlsafe(10)
-        info='\n'.join(f'Fila {r["fila"]} · Receptor {r["receptor"]} · Total {r["total"]} {r["moneda"]}' for r in datos)
+        bloques=['Revisá antes de emitir:']
+        for row in datos:
+            parte=detalle(row)
+            if len(bloques[-1])+len(parte)>3200:
+                bloques.append('Revisá los comprobantes restantes:')
+            bloques[-1]+='\n\n'+parte
+        for texto in bloques[:-1]:
+            await msg.reply_text(texto)
         sent=await msg.reply_text(
-            f'Revisá antes de emitir:\n{info}\n\nSi tocás Emitir, ContaBot va a solicitar el CAE a ARCA.',
+            bloques[-1]+'\n\nSi tocás Emitir, ContaBot va a solicitar el CAE a ARCA.',
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Emitir',callback_data=f'fe:emit:{jid}:{nonce}')]]))
         self.confirmaciones={k:v for k,v in self.confirmaciones.items() if v[2]>monotonic()}
         self.confirmaciones[key]=(jid,nonce,monotonic()+7200,filas,sent.message_id)

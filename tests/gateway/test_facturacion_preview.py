@@ -7,6 +7,27 @@ from plugins.platforms.telegram.facturacion_flow import FacturacionFlow
 
 
 class FacturacionTests(IsolatedAsyncioTestCase):
+    async def test_confirmacion_muestra_ambas_partes_y_no_envia_si_falta_el_receptor(self):
+        flow=FacturacionFlow(None)
+        msg=V(reply_text=AsyncMock(return_value=V(message_id=800)))
+        status={'filas':[{'fila':4,'estado':'verificada'}]}
+        row={'fila':4,'estado':'resumen_arca','emisor':'Emisor de ensayo','emisor_cuit':'99000000312',
+             'receptor_nombre':'Receptor de ensayo','receptor':'99000000001','tipo_documento':80,
+             'tipo':11,'punto_venta':1,'fecha':'2026-11-28','total':'12.30','moneda':'PES'}
+        detalle='Emisor: Emisor de ensayo · CUIT 99000000312\nReceptor: Receptor de ensayo · CUIT 99000000001\nFactura C · Punto de venta 1 · 28/11/2026\nTotal: $ 12,30'
+        key=('44','44')
+        with patch.object(flow,'_emision',return_value=status) as em,patch(
+                'plugins.platforms.telegram.facturacion_flow.cargar',return_value=V(detalle_emision=lambda _:detalle)):
+            await flow._ofrecer_emision(msg,key,44,21,{'comprobantes':[row]})
+            self.assertIn(detalle,msg.reply_text.await_args.args[0])
+            self.assertEqual(msg.reply_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0].text,'Emitir')
+            em.assert_called_once_with(44,21,'estado')
+            flow.confirmaciones.clear()
+            row['receptor_nombre']=None
+            await flow._ofrecer_emision(msg,key,44,21,{'comprobantes':[row]})
+            self.assertIn('Volvé a verificar',msg.reply_text.await_args.args[0])
+            self.assertFalse(flow.confirmaciones)
+
     def test_scope_acota_longitud_del_lote_maximo_y_rechaza_no_cuit(self):
         flow=FacturacionFlow(None)
         with patch.object(flow,'_query',return_value=[]) as q:
