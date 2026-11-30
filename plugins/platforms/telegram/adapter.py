@@ -3651,6 +3651,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 from plugins.platforms.telegram.execution_origin import programmed
                 self._restart_task_attr('_comarb_presentadas_task', programmed(presentadas.run(self),'comarb_presentadas_entregas'))
             notices=getattr(self,'_vencimientos_avisos',None)
+            portal_iva = getattr(self, '_portal_iva_flow', None)
+            if portal_iva is not None and portal_iva.available():
+                from plugins.platforms.telegram.f931_flow import deliveries
+                self._restart_task_attr('_f931_delivery_task', programmed(deliveries(portal_iva, self), 'f931_entregas'))
             padron=getattr(self,'_padron_act_dom_flow',None)
             if padron is not None:
                 from plugins.platforms.telegram.execution_origin import programmed
@@ -3860,6 +3864,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # Cancel the heartbeat (and webhook-mode identity loop) before tearing down the app.
         await self._cancel_task_attr("_polling_heartbeat_task", "heartbeat cancel")
         await self._cancel_task_attr("_bot_identity_refresh_task", "identity-refresh cancel")
+        await self._cancel_task_attr("_f931_delivery_task", "f931 deliveries cancel")
         # Mark the bot "Offline" while its HTTP client is still alive. Opt-in, non-fatal.
         with contextlib.suppress(Exception):
             await self._await_disconnect_step(self._set_status_indicator(online=False), _DISCONNECT_STEP_TIMEOUT, "status-indicator update")
@@ -5359,12 +5364,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 user_name=cb["user_name"],
             ):
                 await query.answer(text="⛔ No estás autorizado para consultar Portal IVA.")
-                operation = {"pi:generar": "portal_iva_generar_csv", "pi:lote": "portal_iva_lote_presentados", "pi:ddjj": "portal_iva_ddjj_iva_excel", "pi:mr": "arca_mis_retenciones", "pi:mc": "arca_mis_comprobantes"}.get(data, "portal_iva_descargar_presentados")
+                operation = {"pi:generar": "portal_iva_generar_csv", "pi:lote": "portal_iva_lote_presentados", "pi:ddjj": "portal_iva_ddjj_iva_excel", "pi:f931": "arca_f931_excel", "pi:mr": "arca_mis_retenciones", "pi:mc": "arca_mis_comprobantes"}.get(data, "portal_iva_descargar_presentados")
                 await self._record_bot_rejection(query, operation=operation, code="usuario_no_autorizado", text="El usuario no estaba autorizado para operar Portal IVA.")
                 return
             if not self._portal_iva_flow.available():
                 await query.answer(text="Portal IVA no está disponible en este servidor.")
-                operation = {"pi:generar": "portal_iva_generar_csv", "pi:lote": "portal_iva_lote_presentados", "pi:ddjj": "portal_iva_ddjj_iva_excel", "pi:mr": "arca_mis_retenciones", "pi:mc": "arca_mis_comprobantes"}.get(data, "portal_iva_descargar_presentados")
+                operation = {"pi:generar": "portal_iva_generar_csv", "pi:lote": "portal_iva_lote_presentados", "pi:ddjj": "portal_iva_ddjj_iva_excel", "pi:f931": "arca_f931_excel", "pi:mr": "arca_mis_retenciones", "pi:mc": "arca_mis_comprobantes"}.get(data, "portal_iva_descargar_presentados")
                 await self._record_bot_rejection(query, operation=operation, code="runtime_no_disponible", text="Portal IVA no estaba disponible en el servidor.")
                 return
             if await self._portal_iva_flow.callback(

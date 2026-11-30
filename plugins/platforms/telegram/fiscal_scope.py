@@ -62,7 +62,7 @@ class FiscalScope:
     """Resolve only contributors visible to one Telegram actor."""
 
     def __init__(self, query: Callable[[str], list[Any]], entity: str, binding: str = "portal_iva") -> None:
-        if binding not in ("portal_iva", "mis_retenciones", "ddjj"):
+        if binding not in ("portal_iva", "mis_retenciones", "ddjj", "f931"):
             raise ValueError("fiscal_scope_binding_invalid")
         self.query = query
         self.entity = entity
@@ -109,7 +109,10 @@ class FiscalScope:
         return self._resolve(actor, "NULL", str(contributor_id))
 
     def _resolve(self, actor: int, term_sql: str, contributor_sql: str) -> list[dict[str, Any]]:
-        if self.binding == "ddjj":
+        if self.binding == "f931":
+            rows = self.query(f"SELECT row_to_json(f)::text FROM "
+                              f"console.fn_f931_telegram_contribuyentes({actor},{term_sql},{contributor_sql}) f;")
+        elif self.binding == "ddjj":
             # DDJJ de IVA (#177, turno 1900): búsqueda propia con el mismo alcance del usuario y la regla general
             # de acceso de ContaBot (la del panel). La búsqueda general exige una única representación con acceso
             # y deja afuera al contribuyente con dos accesos; ésta lo devuelve con su clave o con el motivo.

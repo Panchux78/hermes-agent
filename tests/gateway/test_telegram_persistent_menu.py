@@ -261,6 +261,9 @@ def test_implemented_tax_actions_reuse_existing_flows(monkeypatch):
         {"text": aligned_menu_label("arca_consultar", "🧾", "DDJJ de IVA a Excel"), "callback_data": "pi:ddjj"}
     ]
     assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[4] == [
+        {"text": aligned_menu_label("arca_consultar", "🧾", "F.931 · Cargas sociales"), "callback_data": "pi:f931"}
+    ]
+    assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[5] == [
         {"text": aligned_menu_label("arca_consultar", "🪪", "Constancias"), "callback_data": "ci:start"}
     ]
     assert TelegramAdapter._menu_panel_keyboard("arca_preparar")[0] == [

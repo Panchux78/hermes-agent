@@ -216,6 +216,7 @@ class PortalIvaFlow:
         if self.history is None:
             return
         operation_code = (
+            "arca_f931_excel" if operation == "f931" else
             "portal_iva_ddjj_iva_excel" if operation == "ddjj-iva" else
             "arca_mis_retenciones" if operation == "mis-retenciones" else
             "arca_mis_comprobantes" if operation == "mis-comprobantes" else
@@ -265,13 +266,13 @@ class PortalIvaFlow:
         # Mis Comprobantes (#158) usa la misma elegibilidad que Mis Retenciones: acceso ARCA, sin exigir RI.
         # DDJJ de IVA (#177, turno 1900) elige la clave con la regla general de ContaBot, como el panel.
         return FiscalScope(self._query, "ARCA", "mis_retenciones" if operation in ("mis-retenciones", "mis-comprobantes")
-                           else "ddjj" if operation == "ddjj-iva" else "portal_iva")
+                           else "ddjj" if operation == "ddjj-iva" else "f931" if operation == "f931" else "portal_iva")
 
     @staticmethod
     def _alcance(state: Any) -> tuple[str, ...]:
         """Sólo Mis Retenciones y Mis Comprobantes piden su propio alcance; los flujos de Libros IVA no cambian."""
         operation = getattr(state, "operation", None)
-        return (operation,) if operation in ("mis-retenciones", "mis-comprobantes", "ddjj-iva") else ()
+        return (operation,) if operation in ("mis-retenciones", "mis-comprobantes", "ddjj-iva", "f931") else ()
 
     def _search(self, term: str, telegram_id: Any, operation: str | None = None) -> list[dict[str, Any]]:
         return self._scope(operation).search(telegram_id, term)
@@ -365,8 +366,11 @@ class PortalIvaFlow:
         )
 
     async def start(self, adapter, query, chat_id: Any, thread_id: Any, user_id: str, operation: str) -> None:
-        if operation not in {"generar", "descargar-presentados", "descargar-lote", "ddjj-iva", "mis-retenciones", "mis-comprobantes"}:
+        if operation not in {"generar", "descargar-presentados", "descargar-lote", "ddjj-iva", "f931", "mis-retenciones", "mis-comprobantes"}:
             await query.answer("Operación Portal IVA inválida.")
+            return
+        if operation == "f931" and str(chat_id) != str(user_id):
+            await query.answer("Esta consulta se realiza por privado.")
             return
         key = self._key(chat_id, thread_id, user_id)
         if key in self.tasks:
@@ -443,7 +447,7 @@ class PortalIvaFlow:
             created_at=time.monotonic(),
         )
         try:
-            await query.answer({"mis-retenciones": "Mis Retenciones", "mis-comprobantes": "Mis Comprobantes"}.get(operation, "Portal IVA"))
+            await query.answer({"mis-retenciones": "Mis Retenciones", "mis-comprobantes": "Mis Comprobantes", "f931": "F.931 · Cargas sociales"}.get(operation, "Portal IVA"))
         except TimedOut:
             # El acuse del botón no es el inicio fiscal. Mandar la pregunta una sola vez.
             logger.warning("[PORTAL-IVA] callback ack timed out stage=contributor_prompt operation=%s", operation)
@@ -459,7 +463,7 @@ class PortalIvaFlow:
         key = self._key(chat_id, thread_id, user_id)
         if await route_period_callback(self.states, key, query, data, 'pi'):
             return True
-        operation = {"pi:generar": "generar", "pi:descargar": "descargar-presentados", "pi:lote": "descargar-lote", "pi:ddjj": "ddjj-iva", "pi:mr": "mis-retenciones", "pi:mc": "mis-comprobantes"}.get(data)
+        operation = {"pi:generar": "generar", "pi:descargar": "descargar-presentados", "pi:lote": "descargar-lote", "pi:ddjj": "ddjj-iva", "pi:f931": "f931", "pi:mr": "mis-retenciones", "pi:mc": "mis-comprobantes"}.get(data)
         if operation:
             await self.start(adapter, query, chat_id, thread_id, user_id, operation)
             return True
@@ -488,7 +492,8 @@ class PortalIvaFlow:
             proc = self.processes.get(key)
             if proc is not None and proc.returncode is None:
                 await self._terminate_process(proc)
-            text = "Portal IVA cancelado. Si el procedimiento ya inició una escritura externa, el borrador puede haber quedado modificado; la evidencia quedó preservada."
+            text = ("Consulta cancelada." if state.operation == "f931" else
+                    "Portal IVA cancelado. Si el procedimiento ya inició una escritura externa, el borrador puede haber quedado modificado; la evidencia quedó preservada.")
             if state.progress_message is None:
                 self.states.pop(key, None)
                 await query.edit_message_text(text, reply_markup=None)
@@ -561,6 +566,9 @@ class PortalIvaFlow:
         if state.stage in {"running", "delivering"}:
             await self._send(adapter, chat_id, "Portal IVA ya está en ejecución para esta solicitud.", thread_id)
             return True
+        if state.stage == "f931_period":
+            from plugins.platforms.telegram.f931_flow import receive_period
+            return await receive_period(self, adapter, message, state, key)
         if state.stage == "batch_period":
             await propose_period(state, 'descargar-lote', message.text, prefix='pi',
                 send=sender(adapter, chat_id, thread_id),
@@ -580,15 +588,15 @@ class PortalIvaFlow:
                 send=sender(adapter, chat_id, thread_id),
                 submit=lambda selection: self._submit_single_period(adapter, message, state, key, selection))
             return True
-        if state.operation == "descargar-lote" and state.stage == "batch_clients" and (message.text or "").strip().casefold() == "listo":
+        if state.operation in ("descargar-lote", "f931") and state.stage == "batch_clients" and (message.text or "").strip().casefold() == "listo":
             if not state.selected_clients:
                 await self._send(adapter, chat_id, "Elegí al menos un contribuyente.", thread_id)
                 return True
-            state.stage = "batch_period"
+            state.stage = "f931_period" if state.operation == "f931" else "batch_period"
             await self._send(adapter, chat_id, "Contribuyentes incluidos: "
                              + ", ".join(item['nombre'] for item in state.selected_clients)
                              + self._excluded_summary(state)
-                             + "\n" + SPECS["descargar-lote"].prompt, thread_id)
+                             + "\n" + SPECS[state.operation].prompt, thread_id)
             return True
         try:
             raw_candidates = await asyncio.to_thread(self._search, message.text or "", state.user_id, *self._alcance(state))
@@ -616,7 +624,7 @@ class PortalIvaFlow:
                 "No incluidos:\n" + "\n".join(blocked_texts)
                 if blocked_texts else
                 "No hay un contribuyente con acceso ARCA verificado que coincida. Probá con nombre, CUIT o slug."
-                if state.operation in ("mis-retenciones", "mis-comprobantes") else
+                if state.operation in ("mis-retenciones", "mis-comprobantes", "f931") else
                 "No hay un responsable inscripto habilitado que coincida. Probá con nombre, CUIT o slug. "
                 + _UNVERIFIED_KEY_HELP
             )
@@ -717,8 +725,8 @@ class PortalIvaFlow:
         return True
 
     async def _select(self, adapter, chat_id: Any, thread_id: Any, state: FlowState, item: dict[str, Any]) -> None:
-        if state.operation == "descargar-lote":
-            if state.selected_clients and int(state.selected_clients[0]["study_id"]) != int(item["study_id"]):
+        if state.operation in ("descargar-lote", "f931"):
+            if state.operation == "descargar-lote" and state.selected_clients and int(state.selected_clients[0]["study_id"]) != int(item["study_id"]):
                 await self._send(
                     adapter, chat_id,
                     "Un lote sólo puede contener contribuyentes del mismo estudio. "

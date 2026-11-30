@@ -77,6 +77,7 @@ SPECS = {
     'descargar-lote': PeriodSpec('Lote de Libros IVA', frozenset({'range'})),
     'ddjj-iva': PeriodSpec('DDJJ de IVA a Excel', frozenset({'month', 'range'}),
                            max_months=36),
+    'f931': PeriodSpec('F.931 · Cargas sociales', frozenset({'month','range','list'}), max_months=36, min_year=1000,max_year=2999),
     'ccma_obligaciones_pagos': PeriodSpec('CCMA Obligaciones y pagos', frozenset({'month', 'range', 'year'})),
     'sct_estado_cumplimiento': PeriodSpec('SCT Estado de cumplimiento', frozenset({'month', 'range', 'year'}),
                                         same_year=True, all_periods=True),

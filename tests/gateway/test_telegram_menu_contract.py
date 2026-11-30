@@ -128,7 +128,7 @@ def test_alignment_padding_is_restricted_to_declared_fixed_buttons(monkeypatch):
     fixed_keyboards = {
         page: _rows(TelegramAdapter._menu_panel_keyboard(page, show_administration=True))
         for page in (
-            "main", "organismos", "arca", "agip", "arba", "arca_consultar", "bancos",
+            "main", "organismos", "arca", "agip", "arba", "arca_consultar", "arca_preparar", "bancos",
             "herramientas", "ayuda", "administracion",
         )
     }
@@ -174,12 +174,14 @@ def test_arca_query_alignment_preserves_actions_labels_and_navigation(monkeypatc
         ("pi:descargar", "📥", "CSV de períodos presentados"),
         ("pi:lote", "📚", "Lote de Libros IVA"),
         ("pi:ddjj", "🧾", "DDJJ de IVA a Excel"),
+        ("pi:f931", "🧾", "F.931 · Cargas sociales"),
         ("ci:start", "🪪", "Constancias"),
         ("fq:ccma", "📊", "CCMA Obligaciones y pagos"),
         ("fq:sct", "📋", "SCT Estado de cumplimiento"),
         ("pi:mr", "🧮", "Mis Retenciones"),
         ("pi:mc", "📑", "Mis Comprobantes"),
         ("pa:uno", "🪪", "Padrón ACT/Dom"),
+        ("pa:externo", "📤", "Padrón desde Excel"),
         ("apo:uno", "🔎", "Proveedores apócrifos"),
     ]
     assert [len(row) for row in rows] == [1] * len(actions) + [2]

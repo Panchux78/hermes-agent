@@ -101,7 +101,7 @@ class _WorkflowMenuState:
 from plugins.platforms.telegram.period_input import SPECS, parse_period, propose_period, route_period_callback, sender
 
 class FiscalQueryFlow:
-    START_CALLBACKS = frozenset(('fq:ccma', 'fq:sct', 'pi:generar', 'pi:descargar', 'pi:lote', 'pi:ddjj',
+    START_CALLBACKS = frozenset(('fq:ccma', 'fq:sct', 'pi:generar', 'pi:descargar', 'pi:lote', 'pi:ddjj', 'pi:f931',
                                 'ad:start', 'ps:protect:start', 'ps:unlock:start'))
 
     def __init__(self, catalog=None):
