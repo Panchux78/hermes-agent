@@ -131,18 +131,21 @@ class DevolucionTelegram(IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);p=root/'estudios/1/sintetica/sintetica-borrador-iva-iibb-2026-10-v01.xlsx';p.parent.mkdir(parents=True);p.write_bytes(b'borrador')
             s=root/'estudios/1/sintetica/sintetica-sifere-actividades-2026-10-v01.xlsx';s.write_bytes(b'sifere')
+            c=s.with_name('sintetica-control-tarifario-2026-10-v01.xlsx');c.write_bytes(b'cotejo')
             a=dict(ruta=str(p.relative_to(root)),nombre=p.name,sha256=hashlib.sha256(p.read_bytes()).hexdigest())
             res=dict(papel='Borrador IVA e IIBB',compras_clasificadas=1,excepciones_iva=0,
                      reparto=dict(detalle=True,con_reparto=3,sin_reparto=0,totales={'293090':'400.00'}),
                      sifere=dict(listo=True,pendientes=[],ruta=str(s.relative_to(root)),nombre=s.name,sha256=hashlib.sha256(s.read_bytes()).hexdigest()))
+            res['sifere']['control_tarifario']=dict(ruta=str(c.relative_to(root)),nombre=c.name,sha256=hashlib.sha256(c.read_bytes()).hexdigest())
             row=dict(nombre='Sintética',periodo='10/2026',estado='terminada',resultado=res,archivo=a)
             f=PadronActDomFlow(clients_root=root);adapter=SimpleNamespace(send_document=AsyncMock(return_value=SimpleNamespace(success=True,message_id='12')),_bot=SimpleNamespace(send_message=AsyncMock()))
-            with patch.object(f,'_query',side_effect=[[dict(telegram_id=990000002,id_consulta=7)],[row],[]]),patch.object(f,'_write',side_effect=[[row],[True]]) as write:
+            with patch.object(f,'_query',side_effect=[[dict(telegram_id=990000002,id_consulta=7)],[row],[row],[]]),patch.object(f,'_write',side_effect=[[row],[True]]) as write:
                 await f.poll(adapter)
             nombres=[c.kwargs['file_name'] for c in adapter.send_document.await_args_list]
-            self.assertEqual(nombres,[p.name,s.name])
+            self.assertEqual(nombres,[p.name,s.name,c.name])
             self.assertIn('3 ventas repartidas',adapter.send_document.await_args_list[0].kwargs['caption'])
             self.assertIn('no importó ni presentó nada',adapter.send_document.await_args_list[1].kwargs['caption'])
+            self.assertIn('Cotejo informativo',adapter.send_document.await_args_list[2].kwargs['caption'])
             self.assertIn("'enviada',12",write.call_args.args[0])  # el mensaje del Borrador sigue siendo el que se responde
 
     def test_el_borrador_con_reparto_avisa_lo_que_falta_240(self):

@@ -310,6 +310,21 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
                         except Exception as exc:
                             log.warning('padron sifere no enviado consulta=%s clase=%s',jid,type(exc).__name__)
                             await adapter._bot.send_message(chat_id=actor,text='El Excel para importar en SIFERE quedó en Documentos del panel; no pude enviarlo por acá.')
+                    control=sif.get('control_tarifario') or {}
+                    if control.get('ruta') and control.get('sha256'):
+                        try:
+                            extra=archivo_guardado(None,self.clients_root,control['ruta'],str(control['sha256']).strip())
+                            fresh=await asyncio.to_thread(self._query,f"SELECT console.fn_padron_act_dom_telegram({actor},'estado',{jid})::text;")
+                            actual=(fresh[0] or {}) if fresh else {}
+                            resultado=actual.get('resultado') or {}
+                            if (resultado.get('sifere') or {}).get('control_tarifario')!=control:
+                                raise ValueError('autorizacion_cambio')
+                            sent=await adapter.send_document(chat_id=str(actor),file_path=str(extra),file_name=control['nombre'],
+                                caption='Control tarifario IIBB · '+row['periodo']+'\nCotejo informativo de la DDJJ anterior con la ley.')
+                            if not sent.success:raise RuntimeError('telegram_no_confirmo')
+                        except Exception as exc:
+                            log.warning('padron control tarifario no enviado consulta=%s clase=%s',jid,type(exc).__name__)
+                            await adapter._bot.send_message(chat_id=actor,text='Encontrás el cotejo con la ley en BASES LIQ del Borrador.')
                 else:
                     sent=await adapter._bot.send_message(chat_id=actor,text=resumen_padron(row));message_id=sent.message_id
                 value=str(int(message_id)) if message_id is not None else 'NULL'
