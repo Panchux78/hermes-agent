@@ -679,6 +679,8 @@ class BatchPdfXlsxFlow:
             missing = group.get("missing_periods") or []
             if missing:
                 lines.append(f"Advertencia: faltan los períodos {', '.join(str(value) for value in missing)} en al menos una cuenta.")
+            for month in group.get("balance_breaks") or []:
+                lines.append(f"El saldo inicial de {month} no coincide con el cierre del resumen anterior.")
             repeated = group.get("repeated_periods") or []
             if repeated:
                 lines.append(f"Advertencia: hay más de un PDF para {', '.join(str(value) for value in repeated)}")
