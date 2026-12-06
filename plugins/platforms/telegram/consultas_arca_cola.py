@@ -8,7 +8,7 @@ from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest
 
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
-from plugins.platforms.telegram.fiscal_scope import FiscalScope
+from plugins.platforms.telegram.fiscal_scope import FiscalScope, _literal
 from plugins.platforms.telegram.panel_captcha_bridge import teclado_menu
 
 log = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ def teclado(pedido, tipo):
 
 
 def _call(flow, actor, pedido, accion, datos=None, *, tipo='ddjj_iva'):
-    raw = flow._sql_scalar(json.dumps(datos or {}, ensure_ascii=False))
+    raw = _literal(json.dumps(datos or {}, ensure_ascii=False))
     if tipo not in TIPOS:
         raise ValueError('tipo_pedido_invalido')
     target = (f"fn_ddjj_iva_telegram_operar({int(actor)}" if tipo=='ddjj_iva' else
@@ -92,11 +92,11 @@ async def encolar_consulta(flow, adapter, chat, state, tipo, inicio, fin, opcion
     actor = FiscalScope._telegram_id(state.user_id)
     binding = state.scope_item or {}
     try:
-        desde = f'DATE {flow._sql_scalar(inicio.isoformat())}' if inicio is not None else 'NULL'
-        hasta = f'DATE {flow._sql_scalar(fin.isoformat())}' if fin is not None else 'NULL'
+        desde = f'{_literal(inicio.isoformat())}::date' if inicio is not None else 'NULL'
+        hasta = f'{_literal(fin.isoformat())}::date' if fin is not None else 'NULL'
         rows = await asyncio.to_thread(flow._write_query, 'SELECT console.fn_telegram_consulta_arca_encolar('
             f"{actor},'{tipo}',{int(state.contributor_id)},{int(binding['access_id'])},{int(binding['representative_id'])},"
-            f"{desde},{hasta},{flow._sql_scalar(opcion)},{flow._sql_scalar(forma)})::text;")
+            f"{desde},{hasta},{_literal(opcion)},{_literal(forma)})::text;")
         row = rows[0]
     except (RuntimeError, ValueError, TypeError, KeyError, IndexError):
         row = {'estado': 'error'}
@@ -123,7 +123,7 @@ async def respuesta_captcha(flow, message):
     if not re.fullmatch(r'[A-Za-z0-9]{4,20}', solution):
         return False
     actor = FiscalScope._telegram_id(message.from_user.id)
-    token = flow._sql_scalar(solution)
+    token = _literal(solution)
     try:
         msg = int(reply.message_id)
         rows = await asyncio.to_thread(flow._write_query,
