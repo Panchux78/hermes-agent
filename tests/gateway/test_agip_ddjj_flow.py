@@ -313,43 +313,28 @@ def test_success_uses_verification_profile_before_delivery(
     asyncio.run(scenario())
 
 
-def test_period_starts_tracked_task_with_cancel_button_and_cleans_state(monkeypatch):
+def test_period_queues_agip_for_the_selected_contributor():
     async def scenario():
         flow = AgipDdjjFlow()
         adapter = FakeAdapter()
-        key = flow._key("10", None, "7")
-        state = FlowState(
-            user_id="7", nonce="a" * 10, stage="period",
-            contributor_id=1, represented_id=2,
-        )
+        encolar = AsyncMock(return_value=True)
+        adapter._agip_ddjj_cola = SimpleNamespace(_encolar=encolar)
+        key = flow._key("7", None, "7")
+        state = FlowState(user_id="7", nonce="a" * 10, stage="period",
+                          contributor_id=1, represented_id=2, scope_item=_scope_item())
         flow.states[key] = state
-        started = asyncio.Event()
-        finish = asyncio.Event()
-        periods = []
+        message = _message("08/2026")
+        message.chat_id = "7"
 
-        async def controlled_worker(*_args):
-            periods.append(_args[-1])
-            started.set()
-            await finish.wait()
+        assert await flow.text(adapter, message)
+        encolar.assert_not_awaited()
+        await confirm_period(flow, adapter, "7", "7")
 
-        monkeypatch.setattr(flow, "_run_query", controlled_worker)
-        cancel_markup = object()
-        monkeypatch.setattr(flow, "_cancel_keyboard", lambda _nonce: cancel_markup)
-
-        assert await flow.text(adapter, _message("08/2026")) is True
-        assert not started.is_set()
-        await confirm_period(flow, adapter)
-        await asyncio.wait_for(started.wait(), timeout=1)
-
-        assert key in flow.tasks
-        assert periods == ["2026-08"]
-        assert adapter._bot.send_message.await_args.kwargs["text"] == "Consulta AGIP iniciada para 08/2026."
-        markup = adapter._bot.send_message.await_args.kwargs["reply_markup"]
-        assert markup is cancel_markup
-
-        finish.set()
-        await flow.tasks[key]
-        await asyncio.sleep(0)
+        encolar.assert_awaited_once()
+        used_adapter, chat, consulta, period, _send = encolar.await_args.args
+        assert (used_adapter, chat, period) == (adapter, "7", "08/2026")
+        assert consulta.user_id == "7"
+        assert consulta.contributor == {"id": 2, "nombre": state.scope_item["nombre"]}
         assert key not in flow.tasks
         assert key not in flow.states
 

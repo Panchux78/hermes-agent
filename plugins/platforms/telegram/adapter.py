@@ -548,6 +548,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         )
         self._portal_iva_batch_worker_python = runtime_python or _Path(sys.executable)
         self._portal_iva_batch_worker_task = None
+        from plugins.platforms.telegram.comarb_deducciones_flow import DdjjAgipCola
+        self._agip_ddjj_cola = DdjjAgipCola()
         self._agip_ddjj_flow = AgipDdjjFlow(
             runtime_python=runtime_python,
             worker=(project_dir / "scripts/agip-ddjj-worker.py") if project_dir else None,
@@ -3655,6 +3657,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if portal_iva is not None and portal_iva.available():
                 from plugins.platforms.telegram.f931_flow import deliveries
                 self._restart_task_attr('_f931_delivery_task', programmed(deliveries(portal_iva, self), 'f931_entregas'))
+                from plugins.platforms.telegram.consultas_arca_cola import entregas as ddjj_entregas
+                self._restart_task_attr('_ddjj_iva_delivery_task', programmed(ddjj_entregas(portal_iva, self), 'ddjj_iva_entregas'))
             padron=getattr(self,'_padron_act_dom_flow',None)
             if padron is not None:
                 from plugins.platforms.telegram.execution_origin import programmed
@@ -3865,6 +3869,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await self._cancel_task_attr("_polling_heartbeat_task", "heartbeat cancel")
         await self._cancel_task_attr("_bot_identity_refresh_task", "identity-refresh cancel")
         await self._cancel_task_attr("_f931_delivery_task", "f931 deliveries cancel")
+        await self._cancel_task_attr("_ddjj_iva_delivery_task", "ddjj iva deliveries cancel")
         # Mark the bot "Offline" while its HTTP client is still alive. Opt-in, non-fatal.
         with contextlib.suppress(Exception):
             await self._await_disconnect_step(self._set_status_indicator(online=False), _DISCONNECT_STEP_TIMEOUT, "status-indicator update")
@@ -5325,6 +5330,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
 
         # --- Consulta DDJJ IIBB AGIP ---
+        if data.startswith("agipddjj:stop:"):
+            if not await self._callback_authorized(query,cb,"No estás autorizado para operar en AGIP."):
+                return
+            if str(cb["chat_type"]).lower() != "private":
+                await query.answer("La consulta se cancela en el chat privado.")
+                return
+            await self._agip_ddjj_cola.callback(self,query,data,cb["chat_id"],cb["thread_id"],str(query.from_user.id))
+            return
         if data.startswith("ad:"):
             caller_id = str(getattr(query.from_user, "id", ""))
             if not self._is_callback_user_authorized(
@@ -6974,6 +6987,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             bridge = getattr(self, '_panel_captcha_bridge', None)
             if bridge is not None and await bridge.text(getattr(context, 'bot', None) or self._bot, msg):
                 return
+            iva_flow = getattr(self, '_portal_iva_flow', None)
+            if iva_flow is not None and getattr(msg, 'reply_to_message', None) is not None:
+                from plugins.platforms.telegram.consultas_arca_cola import respuesta_captcha
+                if await respuesta_captcha(iva_flow, msg):
+                    return
             meses_flow = getattr(self, '_cruce_iva_meses_flow', None)
             if meses_flow is not None and await meses_flow.text(self, msg):
                 return

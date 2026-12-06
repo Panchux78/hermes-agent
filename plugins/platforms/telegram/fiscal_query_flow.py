@@ -738,11 +738,6 @@ class FiscalQueryFlow:
         return True
 
     async def _submit_period(self, chat_id, state_key, state, selection):
-        period = ((selection.visible[0], selection.visible[-1])
-                  if state.skill_command == 'ccma_obligaciones_pagos' else selection.sct())
-        text = (selection.year or ('-' if selection.form == 'all' else
-                '-'.join((selection.visible[0], selection.visible[-1]))
-                if selection.form == 'range' else selection.visible[0]))
         try:
             if not await self._select(chat_id, state_key, state, state.contributor_id):
                 if self._workflow_menu_state.get(state_key) is state:
@@ -755,20 +750,13 @@ class FiscalQueryFlow:
             return True
         if self._workflow_menu_state.get(state_key) is not state:
             return True
-        if state.skill_command == 'ccma_obligaciones_pagos':
-            state.stage = 'running'
-            await self._start_ccma_dispatch(chat_id=chat_id, state_key=state_key,
-                credential_line=state.credential_line, credential_sha256=state.credential_sha256,
-                contributor_id=state.contributor_id, holder_cuit=state.holder_cuit,
-                period_from=period[0], period_to=period[1], client_slug=state.slug, client_cuit=state.cuit,
-                telegram_id=state.user_id, scope_item=state.scope_item)
-        else:
-            state.stage = 'running'
-            await self._start_sct_dispatch(
-                chat_id=chat_id, state_key=state_key,
-                credential_line=state.credential_line, credential_sha256=state.credential_sha256,
-                contributor_id=state.contributor_id, holder_cuit=state.holder_cuit,
-                period_mode=period[0], period_from=period[1], period_until=period[2], period_label=text,
-                client_slug=state.slug, client_cuit=state.cuit,
-                telegram_id=state.user_id, scope_item=state.scope_item)
-        return True
+        from datetime import date
+        from plugins.platforms.telegram.consultas_arca_cola import encolar_consulta
+        formas = {'month':'mes','range':'rango','year':'anio','all':'todos'}
+        forma = formas[selection.form]
+        desde,hasta = (date.fromisoformat(selection.months[0]+'-01'),
+                       date.fromisoformat(selection.months[-1]+'-01')) if selection.months else (None,None)
+        consulta = 'ccma' if state.skill_command=='ccma_obligaciones_pagos' else 'sct'
+        self._workflow_menu_state.pop(state_key,None)
+        return await encolar_consulta(self.catalog,self._adapter,chat_id,state,'arca_cuenta',
+                                     desde,hasta,consulta,forma,consulta.upper())

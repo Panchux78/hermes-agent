@@ -71,16 +71,8 @@ async def receive_period(flow, adapter, message, state, key):
 
 
 async def submit_period(flow, adapter, message, state, key, selection):
-    chat, thread = message.chat_id, getattr(message, 'message_thread_id', None)
-    state.ddjj_periods = list(selection.months)
-    state.period = state.ddjj_periods[0]
-    state.stage = 'running'
-    state.progress_label = f'{state.nombre} · Buscando DDJJ de IVA presentadas…'
-    state.progress_message = await flow._send(adapter, chat, state.progress_label, thread, flow._cancel_keyboard(state.nonce))
-    task = asyncio.create_task(run(flow, adapter, chat, thread, key, state))
-    flow.tasks[key] = task
-    task.add_done_callback(lambda done: flow._release(key, done))
-    return True
+    from plugins.platforms.telegram.consultas_arca_cola import submit
+    return await submit(flow, adapter, message, state, key, selection)
 
 
 def validate_case(case):

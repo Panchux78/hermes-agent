@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import sys
+from datetime import date
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -61,34 +62,24 @@ async def test_actor_database_failure_is_reported_without_starting_state(flow, a
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('action', ['ccma', 'sct'])
-async def test_selection_period_and_private_dispatch(flow, action):
-    flow._resolve_ccma_credential_line = AsyncMock(return_value=3)
-    flow._resolve_sct_credential_line = AsyncMock(return_value=(3, 'a' * 64))
-    flow._start_sct_dispatch = AsyncMock()
-    flow._start_ccma_dispatch = AsyncMock()
+async def test_selection_period_queues_private_arca_consultation(flow, action, monkeypatch):
+    encolar = AsyncMock(return_value=True)
+    monkeypatch.setattr("plugins.platforms.telegram.consultas_arca_cola.encolar_consulta", encolar)
     await start(flow, action)
-    assert not await flow.text(flow._adapter, message('20123456786', uid=8))
-    for text in ('cliente-prueba', 'invalid'):
+    assert not await flow.text(flow._adapter, message("20123456786", uid=8))
+    for text in ("cliente-prueba", "invalid", "2026"):
         assert await flow.text(flow._adapter, message(text))
-    flow._adapter.handle_message.assert_not_awaited()
-    flow._start_sct_dispatch.assert_not_awaited()
-    assert await flow.text(flow._adapter, message('2026'))
-    flow._start_ccma_dispatch.assert_not_awaited()
+    encolar.assert_not_awaited()
     from tests.gateway.period_helpers import confirm_period
-    await confirm_period(flow, flow._adapter, '7', '7')
+    await confirm_period(flow, flow._adapter, "7", "7")
     flow._adapter.handle_message.assert_not_awaited()
-    dispatch = flow._start_ccma_dispatch if action == 'ccma' else flow._start_sct_dispatch
-    kwargs = dispatch.await_args.kwargs
-    assert kwargs['credential_sha256'] is None
-    assert kwargs['contributor_id'] == 3
-    assert kwargs['holder_cuit'] == '20123456786'
-    flow._resolve_sct_credential_line.assert_not_awaited()
-    assert kwargs['period_from'] == ('01/2026' if action == 'ccma' else '20260000')
-    if action == 'sct':
-        assert kwargs['period_label'] == '2026'
-        assert kwargs['client_slug'] == 'cliente-prueba'
-        assert kwargs['client_cuit'] == '20123456786'
-
+    encolar.assert_awaited_once()
+    catalog, adapter, chat, state, table, start_date, end_date, subtype, form, title = encolar.await_args.args
+    assert (catalog, adapter, chat, table) == (flow.catalog, flow._adapter, "7", "arca_cuenta")
+    assert (state.contributor_id, state.scope_item["representative_id"]) == (3, 3)
+    assert (start_date, end_date) == (date(2026, 1, 1), date(2026, 12, 1))
+    assert (subtype, form, title) == (action, "anio", action.upper())
+    assert not flow._workflow_menu_state
 
 
 @pytest.mark.asyncio
@@ -310,6 +301,7 @@ async def test_sct_dispatcher_builds_and_delivers_xlsx_without_model(flow, monke
     access.chmod(0o600)
     credential_sha256 = hashlib.sha256(access.read_bytes()).hexdigest()
     monkeypatch.setattr(fiscal_module, 'terminate_owned_group', AsyncMock())
+    monkeypatch.setattr(fiscal_module, "excel_library_path", lambda: str(tmp_path))
     monkeypatch.setattr(
         fiscal_module.shutil,
         "which",
@@ -418,14 +410,17 @@ async def test_old_cancel_cannot_cancel_new_request(flow):
 
 
 @pytest.mark.asyncio
-async def test_removed_access_blocks_execution_after_period(flow):
-    flow._resolve_sct_credential_line = AsyncMock(return_value=(3, 'a'*64))
-    flow._start_sct_dispatch=AsyncMock()
-    await start(flow,'sct')
-    await flow.text(flow._adapter,message('cliente-prueba'))
-    flow.catalog._by_id.return_value=[]
-    await flow.text(flow._adapter,message('2026'))
-    flow._start_sct_dispatch.assert_not_awaited()
+async def test_removed_access_blocks_execution_after_period(flow, monkeypatch):
+    encolar = AsyncMock(return_value=True)
+    monkeypatch.setattr("plugins.platforms.telegram.consultas_arca_cola.encolar_consulta", encolar)
+    await start(flow, "sct")
+    await flow.text(flow._adapter, message("cliente-prueba"))
+    await flow.text(flow._adapter, message("2026"))
+    flow.catalog._by_id.return_value = []
+    from tests.gateway.period_helpers import confirm_period
+    await confirm_period(flow, flow._adapter, "7", "7")
+    encolar.assert_not_awaited()
+    assert not flow._workflow_menu_state
 
 
 @pytest.mark.asyncio

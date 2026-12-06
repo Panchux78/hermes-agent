@@ -442,23 +442,15 @@ class AgipDdjjFlow:
     async def _submit_period(self, adapter, message, state, key, selection):
         chat_id, thread_id = message.chat_id, getattr(message, "message_thread_id", None)
         period = selection.year or selection.months[0]
-        if key in self.tasks:
-            await self._send(adapter, chat_id, "Ya hay una consulta AGIP en curso.", thread_id=thread_id)
+        from plugins.platforms.telegram.comarb_deducciones_flow import State
+        from plugins.platforms.telegram.period_input import sender
+        if self.states.get(key) is not state or str(chat_id)!=str(state.user_id):
             return True
-        state.stage = "running"
-        state.progress_message = await self._send(
-            adapter,
-            chat_id,
-            f"Consulta AGIP iniciada para {display_period(period)}.",
-            self._cancel_keyboard(state.nonce),
-            thread_id,
-        )
-        task = asyncio.create_task(
-            self._run_query(adapter, chat_id, thread_id, key, state, period)
-        )
-        self.tasks[key] = task
-        task.add_done_callback(lambda done: self._release(key, done))
-        return True
+        flujo = adapter._agip_ddjj_cola
+        cliente = {'id':int(state.represented_id),'nombre':state.scope_item['nombre']}
+        consulta = State(state.user_id,state.nonce,'confirmar','uno',contributor=cliente)
+        self.states.pop(key,None)
+        return await flujo._encolar(adapter,chat_id,consulta,display_period(period),sender(adapter,chat_id,thread_id))
 
     async def callback(self, adapter, query, data: str, chat_id, thread_id, user_id) -> bool:
         key = self._key(chat_id, thread_id, user_id)

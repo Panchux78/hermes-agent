@@ -2,7 +2,7 @@
 
 Mismo selector, período, avance y cancelación que Deducciones de IIBB; la cola es la fiscal común
 (operación portal_iva_generar) y la atiende el worker de Portal IVA con el ejecutor de un cliente.
-«Un cliente» sigue siendo el flujo de siempre (pi:generar).
+El menú individual conserva su selección y encola un lote de un cliente.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, RECHAZOS
+from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, RECHAZOS, State
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.portal_iva_flow import _IVA_INELIGIBLE
 
@@ -35,6 +35,10 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
         'varios_estudios': 'Elegí clientes de un mismo estudio.',
         'ocupado': 'Ya hay una consulta fiscal en curso en tu estudio. Esperá que termine o cancelala; no se inició otra.',
         'sin_permiso': 'Tu usuario no tiene permiso para preparar períodos. No se ingresó a ARCA.'}
+
+    async def encolar_uno(self, adapter, chat, actor, nonce, item, periodo, send):
+        state = State(actor,nonce,'confirmar','uno',contributor=item)
+        return await super()._encolar(adapter,chat,state,periodo,send)
 
     def _lote_titulo(self) -> str:
         return (f'{TITULO} · Elegir clientes\nPrepara el período en Portal IVA (crea el borrador si no existe e importa '
@@ -70,7 +74,8 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
         return await super()._encolar(adapter,chat_id,state,period,send)
 
     def _pedir_sql(self, actor, state, period):
-        raise RuntimeError('PREPARAR_SOLO_LOTE')
+        cid = int(state.contributor['id'])
+        return f"SELECT console.fn_portal_iva_preparar_lote_telegram_v2({actor},'{period}',ARRAY[{cid}]::bigint[])::text;"
 
 
 class PrepararLoteEntregas:

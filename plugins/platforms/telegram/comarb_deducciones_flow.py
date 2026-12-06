@@ -90,6 +90,8 @@ def sin_cvu_pendiente(regimen: str, e: dict[str, Any]) -> bool:
 
 
 def titulo(row: dict[str, Any]) -> str:
+    if (row.get('resultado') or {}).get('operacion')=='agip_ddjj':
+        return 'DDJJ de IIBB'
     return "📑 Retenciones y Percepciones" if (row.get('resultado') or {}).get('operacion') in ('agip_deducciones','arba_deducciones','tucuman_deducciones','santafe_deducciones','cordoba_deducciones') else TITLE
 
 
@@ -97,6 +99,8 @@ def resumen(row: dict[str, Any]) -> str:
     """Texto de cierre para un contribuyente: un renglón por régimen, nunca cero sin aclarar."""
     res = row.get("resultado") or {}
     head = f"{titulo(row)} · {row['nombre_legal']} · {row['periodo']}"
+    if res.get('operacion')=='agip_ddjj':
+        return f"{head}\n{res.get('message') or row.get('motivo') or 'Consulta terminada.'}"
     if res.get("estado") == "no_cm":
         organismos = res.get("organismos") or []
         detail = "; ".join(f"{o['jurisdiccion']}: {o['organismo']}" for o in organismos)
@@ -630,6 +634,20 @@ class ComarbDeduccionesFlow:
             self.watchers.pop(jid, None)
 
 
+class DdjjAgipCola(ComarbDeduccionesFlow):
+    callback_prefix = 'agipddjj'
+    organismo = 'AGIP'
+    title = 'DDJJ de IIBB'
+    operacion = 'agip_ddjj'
+    espera = 'En espera de consultar DDJJ de IIBB en AGIP.'
+
+    def _pedir_sql(self, actor, state, period):
+        if not re.fullmatch(r'((0[1-9]|1[0-2])/)?[0-9]{4}',period):
+            raise ValueError('periodo_agip_invalido')
+        cid = int(state.contributor['id'])
+        return f"SELECT console.fn_agip_ddjj_telegram_encolar({actor},{cid},'{period}')::text;"
+
+
 class ComarbDeduccionesEntregas:
     """Entrega lo terminado: resumen y Excel, sólo si el acceso sigue vigente al entregar."""
 
@@ -713,6 +731,16 @@ class ComarbDeduccionesEntregas:
                         except Exception:
                             logger.warning('[COMARB-DEDUCCIONES] Excel no entregado; conservado en Documentos')
                             await bot.send_message(chat_id=chat,text='El Excel quedó guardado en Documentos, pero no pude enviarlo por Telegram. Descargalo desde el panel.')
+                if (row.get('resultado') or {}).get('operacion')=='agip_ddjj':
+                    sql = ("SELECT row_to_json(f)::text FROM console.fn_agip_ddjj_telegram_pdfs("
+                           f"{chat},{int(row['id_lectura'])},{int(row['id_contribuyente'])}) f;")
+                    try:
+                        for archivo in await asyncio.to_thread(self.flow._query,sql):
+                            path = archivo_guardado(None,self.flow.clients_root,archivo['ruta'],archivo['sha256'])
+                            with path.open('rb') as document:
+                                await bot.send_document(chat_id=chat,document=document,filename=archivo['nombre'])
+                    except (RuntimeError,ValueError,OSError):
+                        await bot.send_message(chat_id=chat,text='Los PDF quedaron en Documentos.')
                 await self.enviar_importaciones(bot, row)
 
     async def run(self, adapter) -> None:

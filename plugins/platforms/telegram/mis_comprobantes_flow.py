@@ -111,14 +111,14 @@ async def submit_period(flow, adapter, message, state, key, selection):
         state.stage = 'mc_period'
         await flow._send(adapter, chat, f'{exc}\n{PROMPT}', thread, flow._cancel_keyboard(state.nonce))
         return True
-    state.period = f'{state.mc_hasta[6:]}-{state.mc_hasta[3:5]}'
-    state.stage = 'running'
-    state.progress_label = f'{state.nombre} · Mis Comprobantes {SENTIDOS[state.mc_sentido][0]} · {state.mc_desde} a {state.mc_hasta}…'
-    state.progress_message = await flow._send(adapter, chat, state.progress_label, thread, flow._cancel_keyboard(state.nonce))
-    task = asyncio.create_task(run(flow, adapter, chat, thread, key, state))
-    flow.tasks[key] = task
-    task.add_done_callback(lambda done: flow._release(key, done))
-    return True
+    from datetime import datetime
+    from plugins.platforms.telegram.consultas_arca_cola import encolar_consulta
+    if flow.states.get(key) is not state:
+        return True
+    desde,hasta=(datetime.strptime(d,'%d/%m/%Y').date() for d in (state.mc_desde,state.mc_hasta))
+    flow.states.pop(key,None)
+    return await encolar_consulta(flow,adapter,message.chat_id,state,'mis_comprobantes',
+                                 desde,hasta,state.mc_sentido,'')
 
 
 def libros_iva(flow, state):

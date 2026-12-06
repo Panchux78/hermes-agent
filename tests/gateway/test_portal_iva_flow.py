@@ -356,54 +356,56 @@ def test_commands_run_outside_any_project_in_working_directory(tmp_path):
         assert command[1:3] == ["run", "--no-project"]
 
 
-def test_period_accepts_only_month_year_and_stores_executor_period(monkeypatch):
+def test_period_accepts_only_month_year_and_queues_preparation():
     async def scenario():
         flow = PortalIvaFlow()
         adapter = FakeAdapter()
-        state = FlowState(user_id="7", nonce="a" * 10, stage="period", contributor_id=1, slug="cliente", cuit=VALID_CUIT)
-        flow._by_id = lambda _ident, _uid: [_scope_item()]
-        flow._write_query = lambda _sql: [[dict(configuracion=dict(id_dato=7,faltantes=[],valor=dict(prorrateo=False,modalidad=None,importador=False,tipo_importacion=None,exportador=False)))]]
-        key = flow._key("10", None, "7")
+        preparar = AsyncMock(return_value=True)
+        adapter._provinciales_iibb_flows = {"pp": SimpleNamespace(encolar_uno=preparar)}
+        state = FlowState(user_id="7", nonce="a" * 10, stage="period", contributor_id=1)
+        item = _scope_item()
+        flow._by_id = lambda _ident, _uid: [item]
+        flow._write_query = lambda _sql: [[dict(configuracion=dict(
+            id_dato=7, faltantes=[], valor=dict(prorrateo=False, modalidad=None,
+                importador=False, tipo_importacion=None, exportador=False)))]]
+        key = flow._key("7", None, "7")
         flow.states[key] = state
 
-        def fake_task(coro):
-            coro.close()
-            return SimpleNamespace(add_done_callback=lambda _callback: None)
-
-        monkeypatch.setattr(asyncio, "create_task", fake_task)
-        assert await flow.text(adapter, _message("08/2026")) is True
-        assert state.period is None
-        await confirm_period(flow, adapter)
-        assert state.period == "2026-08"
-        assert state.stage == "running"
+        assert await flow.text(adapter, _message("2026-08", chat_id="7"))
+        preparar.assert_not_awaited()
+        assert await flow.text(adapter, _message("08/2026", chat_id="7"))
+        preparar.assert_not_awaited()
+        await confirm_period(flow, adapter, "7", "7")
+        assert preparar.await_args.args[:-1] == (adapter, "7", "7", state.nonce, item, "08/2026")
+        assert key not in flow.states
 
     asyncio.run(scenario())
 
 
-def test_sin_ficha_guardada_corre_con_version_cero(monkeypatch):
-    """0133: «No» por defecto; el ejecutor revalida que siga sin ficha guardada."""
+def test_sin_ficha_guardada_encola_con_version_cero():
+    """0133: «No» por defecto cuando todavía no hay ficha guardada."""
     async def scenario():
         flow = PortalIvaFlow()
         adapter = FakeAdapter()
-        state = FlowState(user_id="7", nonce="a" * 10, stage="period", contributor_id=1, slug="cliente", cuit=VALID_CUIT, operation="generar")
+        preparar = AsyncMock(return_value=True)
+        adapter._provinciales_iibb_flows = {"pp": SimpleNamespace(encolar_uno=preparar)}
+        state = FlowState(user_id="7", nonce="a" * 10, stage="period", contributor_id=1)
         flow._by_id = lambda _ident, _uid: [_scope_item()]
-        flow._write_query = lambda _sql: [[dict(configuracion=dict(id_dato=None,faltantes=[],por_defecto=["prorrateo","importador","exportador"],
-            valor=dict(prorrateo=False,modalidad=None,importador=False,tipo_importacion=None,exportador=False)))]]
-        key = flow._key("10", None, "7")
+        flow._write_query = lambda _sql: [[dict(configuracion=dict(
+            id_dato=None, faltantes=[], por_defecto=["prorrateo", "importador", "exportador"],
+            valor=dict(prorrateo=False, modalidad=None, importador=False,
+                tipo_importacion=None, exportador=False)))]]
+        key = flow._key("7", None, "7")
         flow.states[key] = state
 
-        def fake_task(coro):
-            coro.close()
-            return SimpleNamespace(add_done_callback=lambda _callback: None)
-
-        monkeypatch.setattr(asyncio, "create_task", fake_task)
-        assert await flow.text(adapter, _message("08/2026")) is True
-        await confirm_period(flow, adapter)
-        assert (state.stage, state.configuracion_version) == ("running", 0)
+        assert await flow.text(adapter, _message("08/2026", chat_id="7"))
+        await confirm_period(flow, adapter, "7", "7")
+        preparar.assert_awaited_once()
+        assert state.configuracion_version == 0
+        assert key not in flow.states
         texts = [c.kwargs["text"] for c in adapter._bot.send_message.await_args_list]
         assert any("Importación de servicios: no" in t for t in texts)
-        assert not any("por defecto" in t for t in texts)
-        assert not any("Completá" in t for t in texts)
+        assert not any("por defecto" in t or "Completá" in t for t in texts)
 
     asyncio.run(scenario())
 
@@ -1244,36 +1246,32 @@ def test_unavailable_period_without_offered_list_keeps_the_previous_message():
     ) == "Generar CSV de período nuevo: el período no está disponible para esta operación."
 
 
-def test_batch_selects_multiple_contributors_then_asks_for_month_range(monkeypatch):
+def test_batch_selects_multiple_contributors_then_queues_range(monkeypatch):
     async def scenario():
         flow = PortalIvaFlow()
         adapter = FakeAdapter()
+        encolar = AsyncMock(return_value=True)
+        monkeypatch.setattr("plugins.platforms.telegram.consultas_arca_cola.encolar_libros", encolar)
         state = FlowState(user_id="7", nonce="a" * 10, stage="client", operation="descargar-lote")
         flow._by_id = lambda ident, _uid: [_scope_item(id=ident)]
-        key = flow._key("10", None, "7")
+        key = flow._key("7", None, "7")
         flow.states[key] = state
-        await flow._select(adapter, "10", None, state, _scope_item())
-        await flow._select(adapter, "10", None, state, _scope_item(id=2, slug="dos", nombre="Dos"))
+        await flow._select(adapter, "7", None, state, _scope_item())
+        await flow._select(adapter, "7", None, state, _scope_item(id=2, slug="dos", nombre="Dos"))
         assert [item["id"] for item in state.selected_clients] == [1, 2]
         assert state.stage == "batch_clients"
-        assert await flow.text(adapter, _message("LISTO"))
+        assert await flow.text(adapter, _message("LISTO", chat_id="7"))
         assert state.stage == "batch_period"
 
-        def fake_task(coro):
-            coro.close()
-            return SimpleNamespace(add_done_callback=lambda _callback: None)
-
-        monkeypatch.setattr(asyncio, "create_task", fake_task)
-        assert await flow.text(adapter, _message("2026-05"))
-        assert state.stage == "batch_period"
-        assert await flow.text(adapter, _message("05/2026"))
-        assert state.stage == "batch_period"
-        assert not getattr(state, 'period_candidate', None)
-        assert await flow.text(adapter, _message("05/2026-06/2026"))
-        assert state.stage == "batch_period"
-        await confirm_period(flow, adapter)
-        assert state.stage == "running"
-        assert state.period_from == "2026-05" and state.period_to == "2026-06"
+        for text in ("2026-05", "05/2026"):
+            assert await flow.text(adapter, _message(text, chat_id="7"))
+            assert state.stage == "batch_period"
+            assert not getattr(state, "period_candidate", None)
+        assert await flow.text(adapter, _message("05/2026-06/2026", chat_id="7"))
+        encolar.assert_not_awaited()
+        await confirm_period(flow, adapter, "7", "7")
+        encolar.assert_awaited_once_with(flow, adapter, "7", state, [1, 2], "2026-05", "2026-06")
+        assert key not in flow.states
 
     asyncio.run(scenario())
 

@@ -121,17 +121,14 @@ async def receive_period(flow, adapter, message, state, key):
 
 
 async def submit_period(flow, adapter, message, state, key, selection):
-    chat, thread = message.chat_id, getattr(message, 'message_thread_id', None)
-    state.mr_desde, state.mr_hasta = selection.dates()
-    state.period = f'{state.mr_hasta[6:]}-{state.mr_hasta[3:5]}'
-    state.stage = 'running'
-    nombre = IMPUESTOS[state.mr_impuesto][0]
-    state.progress_label = f'{state.nombre} · Mis Retenciones {nombre} · {state.mr_desde} a {state.mr_hasta}…'
-    state.progress_message = await flow._send(adapter, chat, state.progress_label, thread, flow._cancel_keyboard(state.nonce))
-    task = asyncio.create_task(run(flow, adapter, chat, thread, key, state))
-    flow.tasks[key] = task
-    task.add_done_callback(lambda done: flow._release(key, done))
-    return True
+    from datetime import datetime
+    from plugins.platforms.telegram.consultas_arca_cola import encolar_consulta
+    if flow.states.get(key) is not state:
+        return True
+    desde,hasta=(datetime.strptime(d,'%d/%m/%Y').date() for d in selection.dates())
+    flow.states.pop(key,None)
+    return await encolar_consulta(flow,adapter,message.chat_id,state,'mis_retenciones',
+                                 desde,hasta,state.mr_impuesto,state.mr_tipo)
 
 
 def command(flow, state):

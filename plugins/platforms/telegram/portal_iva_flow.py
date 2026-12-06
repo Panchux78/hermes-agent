@@ -476,6 +476,10 @@ class PortalIvaFlow:
         if data == "pi:start":
             await query.answer("Elegí una operación desde Portal IVA.")
             return True
+        cola_cancelar = re.fullmatch(r"pi:cola:(ddjj_iva|mis_retenciones|mis_comprobantes|arca_cuenta|libros_iva):([1-9][0-9]{0,17})", data)
+        if cola_cancelar:
+            from plugins.platforms.telegram.consultas_arca_cola import cancelar
+            return await cancelar(self, query, chat_id, user_id, int(cola_cancelar.group(2)), cola_cancelar.group(1))
         cancel = re.fullmatch(r"pi:cancel:([0-9a-f]{10})", data)
         if cancel:
             state = self.states.get(key)
@@ -661,13 +665,11 @@ class PortalIvaFlow:
                 return True
         if self.states.get(key) is not state:
             return True
-        state.stage = "running"
-        state.progress_label = "Preparando lote de Libros IVA…"
-        state.progress_message = await self._send(adapter, chat_id, state.progress_label, thread_id, self._cancel_keyboard(state.nonce))
-        task = asyncio.create_task(self._run_batch(adapter, chat_id, thread_id, key, state))
-        self.tasks[key] = task
-        task.add_done_callback(lambda done: self._release(key, done))
-        return True
+        from plugins.platforms.telegram.consultas_arca_cola import encolar_libros
+        self.states.pop(key,None)
+        return await encolar_libros(self,adapter,chat_id,state,[c['id'] for c in state.selected_clients],
+                                    state.period_from,state.period_to)
+
 
     async def _submit_single_period(self, adapter, message, state, key, selection):
         chat_id, thread_id = message.chat_id, getattr(message, "message_thread_id", None)
@@ -710,19 +712,14 @@ class PortalIvaFlow:
                 self.states.pop(key,None)
                 await self._send(adapter,chat_id,'No se pudo comprobar la configuración de IVA. No se inició ARCA.',thread_id)
                 return True
-        state.period = period
-        state.stage = "running"
-        state.progress_label = (
-            "Generando CSV de período nuevo…"
-            if state.operation == "generar" else "Buscando presentación…"
-        )
-        state.progress_message = await self._send(
-            adapter, chat_id, state.progress_label, thread_id, self._cancel_keyboard(state.nonce),
-        )
-        task = asyncio.create_task(self._run(adapter, chat_id, thread_id, key, state))
-        self.tasks[key] = task
-        task.add_done_callback(lambda done: self._release(key, done))
-        return True
+            preparar = adapter._provinciales_iibb_flows['pp']
+            self.states.pop(key,None)
+            return await preparar.encolar_uno(adapter,chat_id,state.user_id,state.nonce,checked[0],
+                f'{period[5:]}/{period[:4]}',sender(adapter,chat_id,thread_id))
+        from plugins.platforms.telegram.consultas_arca_cola import encolar_libros
+        self.states.pop(key,None)
+        return await encolar_libros(self,adapter,chat_id,state,[state.contributor_id],period,period)
+
 
     async def _select(self, adapter, chat_id: Any, thread_id: Any, state: FlowState, item: dict[str, Any]) -> None:
         if state.operation in ("descargar-lote", "f931"):
