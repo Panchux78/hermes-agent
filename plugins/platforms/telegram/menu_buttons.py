@@ -73,10 +73,18 @@ MENU_DIRECTO = {
 }
 
 
+# Mismo origen público por defecto que la consola (console_api/config.py); el equipo puede declarar otro
+# en CONTABOT_PANEL_ORIGIN, o dejarlo vacío para no ofrecer el enlace.
+PANEL_ORIGEN = 'https://contabot.vectux.com'
+# Permisos que pide cada pantalla del panel (permisoPorRuta): el enlace se ofrece sólo a quien puede usarla.
+PANEL_PERMISOS = {'panel_f8010': ('contribuyentes.ver', 'documentos.ver', 'operaciones.ejecutar'),
+                  'panel_despachos': ('operaciones.ejecutar',), 'panel_comarb': ('operaciones.ejecutar',)}
+
+
 def panel_url(page: str):
-    """Dirección de la pantalla del panel, si el equipo declara su origen público (https)."""
+    """Dirección de la pantalla del panel (https), o None si el equipo no ofrece el enlace."""
     import os
-    origen = os.environ.get('CONTABOT_PANEL_ORIGIN', '').rstrip('/')
+    origen = os.environ.get('CONTABOT_PANEL_ORIGIN', PANEL_ORIGEN).rstrip('/')
     ruta = PANEL_RUTAS.get(page)
     return origen + ruta if ruta and origen.startswith('https://') and ' ' not in origen else None
 
