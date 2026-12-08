@@ -22,7 +22,7 @@ from weakref import WeakValueDictionary
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set
 from hermes_cli import setup_platforms
 
-from plugins.platforms.telegram.menu_buttons import (ARCA_CONSULTAS, MENU_ALIAS, MENU_DIRECTO, MENU_PAGINAS, PANEL_RUTAS,
+from plugins.platforms.telegram.menu_buttons import (ARCA_CONSULTAS, MENU_ALIAS, MENU_DIRECTO, MENU_PAGINAS, PANEL_PERMISOS, PANEL_RUTAS,
                                                    aligned_menu_label, menu_label, panel_url)
 from plugins.platforms.telegram.contabot_access import telegram_user_enabled
 
@@ -911,7 +911,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             "arca": "Organismos fiscales › ARCA\n\nElegí qué necesitás hacer.",
             "arca_consultar": "ARCA › Consultar\nSólo consulta: no cambia nada en ARCA.",
             "arca_libros": (
-                "ARCA › Consultar › Libros IVA\nPaso 1 · Formato\n\n"
+                "ARCA › Consultar › Libros IVA\nFormato\n\n"
                 "Excel por contribuyente: uno o varios contribuyentes, un mes o un rango.\n"
                 "CSV original de ARCA: un contribuyente y un mes.\n\n"
                 "Sólo períodos presentados."
@@ -925,7 +925,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             "agip": "Organismos fiscales › AGIP\nSólo consulta: no cambia nada en AGIP.",
             "comarb": "Organismos fiscales › COMARB\nConvenio Multilateral: SIFERE Web. Sólo consulta.",
             "comarb_presentadas": (
-                "COMARB › DDJJ presentadas\nPaso 1 · Período\n\n"
+                "COMARB › DDJJ presentadas\nPeríodo\n\n"
                 "Un único Excel con una hoja MM-AAAA por período, con jurisdicciones y Total País. "
                 "Sólo lectura: no se presenta, rectifica, genera VEP ni paga."
             ),
@@ -1051,6 +1051,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         }:
             await query.answer()
             return
+        if page in PANEL_RUTAS and not await self._panel_permitido(query, page):
+            return
         await query.answer()
         title = self._menu_panel_title(page)
         keyboard = self._menu_panel_keyboard(page, show_administration=self._is_technical_administrator_callback(query))
@@ -1064,6 +1066,25 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             title,
             reply_markup=keyboard,
         )
+
+    async def _panel_permitido(self, query, page: str) -> bool:
+        """#199: una función que se usa en el panel se le ofrece sólo a quien tiene sus permisos."""
+        from plugins.platforms.telegram.fiscal_scope import AccountNotLinked
+        from plugins.platforms.telegram.provinciales_iibb import flows as iibb_flows
+        user_id = str(getattr(query.from_user, "id", ""))
+        try:
+            scope = iibb_flows(self)["cd"]._scope()
+            await asyncio.to_thread(scope.require_actor, user_id)
+            for permiso in PANEL_PERMISOS[page]:
+                await asyncio.to_thread(scope.require_permission, user_id, permiso)
+            return True
+        except AccountNotLinked:
+            await query.answer(text="Tu cuenta de Telegram no está vinculada a un usuario de ContaBot.", show_alert=True)
+        except PermissionError:
+            await query.answer(text="Tu usuario no tiene permiso para usar esta función.", show_alert=True)
+        except Exception:
+            await query.answer(text="No pude verificar tu acceso. Probá de nuevo en un momento.", show_alert=True)
+        return False
 
     def _is_technical_administrator_callback(self, query) -> bool:
         extra = getattr(getattr(self, "config", None), "extra", {}) or {}

@@ -31,7 +31,7 @@ def teclados(monkeypatch):
     for module in (a, ls, cdf, autorizacion_fiscal):
         monkeypatch.setattr(module, 'InlineKeyboardButton', lambda text, callback_data=None, url=None: SimpleNamespace(text=text, callback_data=callback_data, url=url))
         monkeypatch.setattr(module, 'InlineKeyboardMarkup', lambda rows: SimpleNamespace(inline_keyboard=rows))
-    monkeypatch.delenv('CONTABOT_PANEL_ORIGIN', raising=False)
+    monkeypatch.setenv('CONTABOT_PANEL_ORIGIN', '')  # sin enlace, salvo en la prueba que lo mira
 
 
 def visible(text):
@@ -121,16 +121,47 @@ def test_los_botones_de_mensajes_anteriores_siguen_llevando_a_un_lugar():
 
 
 def test_lo_que_solo_corre_en_el_panel_lo_dice_y_ofrece_abrirlo(monkeypatch):
-    for page, ruta in PANEL_RUTAS.items():
+    for page in PANEL_RUTAS:
         assert 'se usa en el panel' in TelegramAdapter._menu_panel_title(page)
         assert panel_url(page) is None
         assert len(TelegramAdapter._menu_panel_keyboard(page).inline_keyboard) == 1
+    # Por defecto el bot usa el mismo origen público que la consola; el equipo puede declarar otro.
+    monkeypatch.delenv('CONTABOT_PANEL_ORIGIN')
+    assert panel_url('panel_despachos') == 'https://contabot.vectux.com/operaciones/despachos'
     monkeypatch.setenv('CONTABOT_PANEL_ORIGIN', 'https://panel.example')
     rows = TelegramAdapter._menu_panel_keyboard('panel_f8010').inline_keyboard
-    assert (visible(rows[0][0].text), rows[0][0].url) == ('Abrir en el panel', 'https://panel.example/operaciones/f8010')
+    assert (visible(rows[0][0].text), rows[0][0].url, rows[0][0].callback_data) == ('Abrir en el panel', 'https://panel.example/operaciones/f8010', None)
     assert 'no cambia nada' in TelegramAdapter._menu_panel_title('panel_f8010')
     monkeypatch.setenv('CONTABOT_PANEL_ORIGIN', 'http://sin-cifrar.example')
     assert panel_url('panel_f8010') is None
+
+
+def test_el_enlace_al_panel_se_ofrece_solo_a_quien_tiene_el_permiso(monkeypatch):
+    from plugins.platforms.telegram.menu_buttons import PANEL_PERMISOS
+    assert PANEL_PERMISOS.keys() == PANEL_RUTAS.keys()
+
+    async def scenario():
+        pedidos = []
+        def permiso(user, codigo):
+            pedidos.append(codigo)
+            if codigo == 'documentos.ver':
+                raise PermissionError(codigo)
+        a = object.__new__(TelegramAdapter)
+        a.config = SimpleNamespace(extra={})
+        a._comarb_deducciones_flow = SimpleNamespace(_scope=lambda: SimpleNamespace(require_actor=lambda u: None, require_permission=permiso))
+        q = SimpleNamespace(from_user=SimpleNamespace(id=42), answer=AsyncMock(), edit_message_text=AsyncMock(),
+                            message=SimpleNamespace(photo=None))
+        # F.8010 pide ver contribuyentes, ver documentos y ejecutar: sin uno, no se muestra la pantalla ni el enlace.
+        await a._handle_operational_menu_callback(q, 'om:panel_f8010')
+        assert pedidos == ['contribuyentes.ver', 'documentos.ver']
+        q.answer.assert_awaited_once_with(text='Tu usuario no tiene permiso para usar esta función.', show_alert=True)
+        q.edit_message_text.assert_not_awaited()
+        # Despachos sólo pide ejecutar: se muestra.
+        q2 = SimpleNamespace(from_user=SimpleNamespace(id=42), answer=AsyncMock(), edit_message_text=AsyncMock(),
+                             message=SimpleNamespace(photo=None))
+        await a._handle_operational_menu_callback(q2, 'om:panel_despachos')
+        assert 'Despachos de importación' in q2.edit_message_text.await_args.args[0]
+    asyncio.run(scenario())
 
 
 def test_el_selector_ofrece_la_cartera_sin_ser_una_entrada_del_menu():
@@ -141,7 +172,7 @@ def test_el_selector_ofrece_la_cartera_sin_ser_una_entrada_del_menu():
         a = adapter()
         await f.callback(a, query('cd:lote'), 'cd:lote', 42, None, '42')
         enviado = a._bot.send_message.await_args.kwargs
-        assert enviado['text'].startswith('COMARB › Deducciones de IIBB\nPaso 1 · Contribuyentes')
+        assert enviado['text'].startswith('COMARB › Deducciones de IIBB\nContribuyentes')
         pares = botones(enviado['reply_markup'])
         assert ('📋  Toda la cartera de IIBB', 'cd:cartera') in pares and visible(pares[-1][0]) == 'Cancelar'
         n = f.states[f._key(42, None, '42')].nonce

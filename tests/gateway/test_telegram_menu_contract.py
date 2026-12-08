@@ -91,6 +91,8 @@ def test_operational_submenus_stack_actions_and_share_only_navigation(monkeypatc
     import plugins.platforms.telegram.adapter as module
 
     _as_dict_markup(monkeypatch, module)
+    # El botón con enlace «Abrir en el panel» (sin callback) se prueba en test_telegram_menu_199.
+    monkeypatch.setenv('CONTABOT_PANEL_ORIGIN', '')
     pages = (
         "organismos",
         "arca",

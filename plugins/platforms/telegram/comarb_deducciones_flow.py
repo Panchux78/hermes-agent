@@ -533,7 +533,7 @@ class ComarbDeduccionesFlow:
 
     def _lote_titulo(self) -> str:
         # #199: el selector es el primer paso de la función, para uno, varios o toda la cartera.
-        return f"{self.organismo} › {self.title.split(' ', 1)[-1] if not self.title[:1].isalnum() else self.title}\nPaso 1 · Contribuyentes"
+        return f"{self.organismo} › {self.title.split(' ', 1)[-1] if not self.title[:1].isalnum() else self.title}\nContribuyentes"
 
     async def _abrir_lote(self, adapter, query, chat_id, key, user_id, nonce):
         actor = FiscalScope._telegram_id(user_id)

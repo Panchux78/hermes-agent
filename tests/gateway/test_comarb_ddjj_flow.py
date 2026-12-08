@@ -15,7 +15,7 @@ def test_menu_presentadas_y_dos_modalidades(monkeypatch):
     title,children=_menu(monkeypatch,'comarb_presentadas')
     assert [row[0]['callback_data'] for row in children[:-1]]==['dj:periodo','dj:lote']
     assert [row[0]['text'].rstrip('\u2800\u200a') for row in children[:-1]]==['📅  Un mes','📦  Varios meses']
-    assert title.startswith('COMARB › DDJJ presentadas\nPaso 1 · Período')
+    assert title.startswith('COMARB › DDJJ presentadas\nPeríodo')
     assert children[-1][0]['callback_data']=='om:comarb'
     assert children[-1][1]['callback_data']=='om:close'
     assert 'Sólo lectura' in title

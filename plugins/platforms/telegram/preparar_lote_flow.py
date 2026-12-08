@@ -45,7 +45,7 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
         return await self._pedir_autorizacion(state,periodo,send)
 
     def _lote_titulo(self) -> str:
-        return ('ARCA › Preparar › Portal IVA\nPaso 1 · Contribuyentes\n'
+        return ('ARCA › Preparar › Portal IVA\nContribuyentes\n'
                 'Crea el período en Portal IVA, si no existe, e importa los comprobantes de ARCA. Cambia algo en ARCA: '
                 'antes de hacerlo vas a revisar el detalle y autorizarlo. Sólo aparecen los Responsables Inscriptos '
                 'con un acceso ARCA comprobado.')
