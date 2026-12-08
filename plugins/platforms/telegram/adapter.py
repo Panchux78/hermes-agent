@@ -4910,7 +4910,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if not await self._callback_authorized(query, cb, 'No estás autorizado para consultar el padrón.'):
                 return
             if padron is None:
-                await query.answer('Padrón ACT/Dom no está disponible en este equipo.')
+                await query.answer('El padrón no está disponible en este equipo.')
                 return
             await padron.callback(self, query, data, cb['chat_id'], cb['thread_id'], str(query.from_user.id))
             return

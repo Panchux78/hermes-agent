@@ -69,15 +69,15 @@ class PeriodSpec:
 
 SPECS = {
     'conciliacion-mayor': PeriodSpec('Conciliación con el mayor', frozenset({'month','range'}), max_months=12),
-    'pa': PeriodSpec('Padrón ACT/Dom',min_year=2010,max_year=2099,closed=True),
+    'pa': PeriodSpec('Borrador IVA e IIBB',min_year=2010,max_year=2099,closed=True),
     'apo': PeriodSpec('Proveedores apócrifos', min_year=2000, max_year=2099),
     'sa': PeriodSpec('Actividades para SIFERE',min_year=2010,max_year=2099,closed=True),
-    'descargar-presentados': PeriodSpec('CSV de períodos presentados'),
-    'generar': PeriodSpec('Preparar período nuevo'),
-    'descargar-lote': PeriodSpec('Lote de Libros IVA', frozenset({'range'})),
-    'ddjj-iva': PeriodSpec('DDJJ de IVA a Excel', frozenset({'month', 'range'}),
+    'descargar-presentados': PeriodSpec('Libros IVA · CSV original de ARCA'),
+    'generar': PeriodSpec('Portal IVA'),
+    'descargar-lote': PeriodSpec('Libros IVA', frozenset({'range'})),
+    'ddjj-iva': PeriodSpec('DDJJ IVA a Excel', frozenset({'month', 'range'}),
                            max_months=36),
-    'f931': PeriodSpec('F.931 · Cargas sociales', frozenset({'month','range','list'}), max_months=36, min_year=1000,max_year=2999),
+    'f931': PeriodSpec('DDJJ F.931 a Excel', frozenset({'month','range','list'}), max_months=36, min_year=1000,max_year=2999),
     'ccma_obligaciones_pagos': PeriodSpec('CCMA Obligaciones y pagos', frozenset({'month', 'range', 'year'})),
     'sct_estado_cumplimiento': PeriodSpec('SCT Estado de cumplimiento', frozenset({'month', 'range', 'year'}),
                                         same_year=True, all_periods=True),
@@ -92,7 +92,7 @@ SPECS = {
         'cd': 'Deducciones de IIBB', 'ar': 'AGIP · Retenciones y Percepciones',
         'ab': 'ARBA · Retenciones y Percepciones', 'tu': 'Tucumán · Retenciones y Percepciones',
         'sf': 'Santa Fe · Retenciones y Percepciones', 'co': 'Córdoba · Retenciones y Percepciones',
-        'pp': 'Preparar período nuevo',
+        'pp': 'Portal IVA',
     }.items()},
 }
 

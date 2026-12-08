@@ -33,5 +33,5 @@ def test_entrega_registra_una_respuesta_confirmada():
     )
     asyncio.run(delivery(flow,None,244281,19))
 
-    flow._send.assert_awaited_once_with(None,244281,'F.931 · Cargas sociales · Cliente sintético\nQuitada de la cola.')
+    flow._send.assert_awaited_once_with(None,244281,'DDJJ F.931 a Excel · Cliente sintético\nQuitada de la cola.')
     assert "19,'enviada',303" in flow._write_query.call_args.args[0]

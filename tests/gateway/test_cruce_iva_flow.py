@@ -244,7 +244,7 @@ def test_finished_cruce_delivers_excel_with_summary_and_missing_books(tmp_path):
         final = state.progress_message.edit_text.await_args.args[0]
         assert final == (
             "Cruce con Libros IVA terminado: 120 movimientos · 12 deudores · 30 proveedores · 5 en blanco.\n"
-            "Faltan los Libros IVA de 07/2026, 08/2026: bajalos con ARCA › Consultar › Lote de Libros IVA."
+            "Faltan los Libros IVA de 07/2026, 08/2026: bajalos con ARCA › Consultar › Libros IVA."
         )
         assert flow.states == {}
     asyncio.run(run())

@@ -254,4 +254,4 @@ def test_aviso_de_acceso_dice_que_boton_tocar():
 
 def test_captcha_de_preparar_tiene_su_texto():
     from plugins.platforms.telegram.panel_captcha_bridge import CAPTIONS
-    assert CAPTIONS['Portal IVA'].startswith('Preparar período nuevo')
+    assert CAPTIONS['Portal IVA'].startswith('Portal IVA. ARCA pide este CAPTCHA')

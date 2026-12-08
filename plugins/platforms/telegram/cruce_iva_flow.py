@@ -229,7 +229,7 @@ class CruceIvaFlow:
         if not missing:
             return None
         months = ", ".join(f"{item[5:7]}/{item[:4]}" for item in missing)
-        return f"Faltan los Libros IVA de {months}: bajalos con ARCA › Consultar › Lote de Libros IVA."
+        return f"Faltan los Libros IVA de {months}: bajalos con ARCA › Consultar › Libros IVA."
 
     @staticmethod
     def failure_text(status: dict) -> str:

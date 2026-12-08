@@ -22,7 +22,7 @@ def resumen_padron(row):
     r=row.get('resultado') or {}
     # #192 (22/11/2026): el Excel es el papel de trabajo de IVA e IIBB; el aviso cuenta sólo lo de IVA.
     papel=r.get('papel')=='Borrador IVA e IIBB'
-    head=('Borrador IVA e IIBB' if papel else 'Padrón ACT/Dom')+' · '+row['periodo']+' · '+row['nombre']
+    head='Borrador IVA e IIBB · '+row['periodo']+' · '+row['nombre']
     if row['estado']!='terminada':return head+'\n'+row['progreso']
     if papel:
         n,e=r.get('compras_clasificadas',0),r.get('excepciones_iva',0)
@@ -41,7 +41,7 @@ def resumen_padron(row):
 
 def resumen_externo(row):
     r=row.get('resultado') or {}
-    head='Padrón ACT/Dom · Lista externa · '+row['nombre']
+    head='Padrón: Actividad y domicilio · '+row['nombre']
     if row['estado']!='terminada':return head+'\n'+row['progreso']
     return (head+f"\n{r.get('filas',0)} filas · {r.get('verificados',0)} con respuesta verificada · "
         f"{r.get('para_revisar',r.get('invalidos',0)+r.get('sin_respuesta',0))} para revisar."
@@ -108,9 +108,9 @@ def resumen_devolucion(r):
 
 class PadronActDomFlow(ComarbDeduccionesFlow):
     callback_prefix='pa'
-    title='Padrón ACT/Dom'
+    title='Borrador IVA e IIBB'  # #199: ARCA › Preparar; la lista de CUIT desde Excel es ARCA › Consultar › Padrón: Actividad y domicilio
     organismo='ARCA'
-    back_page='om:arca_consultar'
+    back_page='om:arca_preparar'
     rechazos={'sin_permiso':'Tu usuario no tiene permiso para consultar el padrón.',
               'sin_acceso':'No encontré un contribuyente que puedas consultar. Probá con nombre, CUIT o slug.'}
 
@@ -192,7 +192,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
         except Exception as exc:
             log.warning('padron externo telegram no completado clase=%s',type(exc).__name__)
             await msg.reply_text('No pude cargar el Excel. No se inició una consulta nueva; revisá el archivo y volvé a intentarlo.');return True
-        self.states.pop(key,None);head='Padrón ACT/Dom · Lista externa'
+        self.states.pop(key,None);head='Padrón: Actividad y domicilio'
         message=await msg.reply_text(head+'\nLeyendo el Excel externo…')
         self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head,externo=True))
         return True
@@ -202,7 +202,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
         try:rows=await asyncio.to_thread(self._write,f"SELECT console.fn_padron_act_dom_telegram({actor},'pedir',NULL,{cid},'{period}')::text;")
         except Exception:rows=[]
         if len(rows)!=1 or not isinstance(rows[0],dict):
-            await msg.reply_text('No se pudo confirmar el pedido. Revisá Padrón ACT/Dom u Operaciones antes de repetirlo.');return True
+            await msg.reply_text('No se pudo confirmar el pedido. Revisá Operaciones antes de repetirlo.');return True
         self.states.pop(key,None);jid=int(rows[0]['id_consulta'])
         head=self.title+' · '+state.contributor['nombre']+' · '+period
         message=await msg.reply_text(head+'\nVerificando Libros IVA conservados…',reply_markup=self._cancel(jid))
@@ -332,7 +332,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
             except Exception as exc:
                 log.warning('padron entrega falló consulta=%s clase=%s',jid,type(exc).__name__)
                 await asyncio.to_thread(self._write,f"SELECT console.fn_padron_act_dom_entrega({actor},{jid},'error')::text;")
-                await adapter._bot.send_message(chat_id=actor,text='Padrón ACT/Dom terminó, pero no pude confirmar el envío. Descargá el Excel desde Documentos en el panel.')
+                await adapter._bot.send_message(chat_id=actor,text='El Borrador IVA e IIBB terminó, pero no pude confirmar el envío. Descargá el Excel desde Documentos en el panel.')
         await self.poll_externos(adapter)
 
     async def poll_externos(self,adapter):

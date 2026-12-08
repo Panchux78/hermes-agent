@@ -50,7 +50,7 @@ async def delivery(flow, adapter, actor, pedido):
     if not row:
         return
     try:
-        texto = f"F.931 · Cargas sociales · {row['nombre']}\n{row['progreso']}"
+        texto = f"DDJJ F.931 a Excel · {row['nombre']}\n{row['progreso']}"
         if row['estado'] in ('terminada','incompleta'):
             archivo = row['archivo']
             path = archivo_guardado(None, flow.clients_root, archivo['ruta'], archivo['sha256'])

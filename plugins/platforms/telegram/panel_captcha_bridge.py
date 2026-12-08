@@ -32,8 +32,8 @@ def publish(path,payload):
 
 CAPTIONS={
     'ARCA':'Consulta COMARB. ARCA pide este CAPTCHA. Respondé a esta imagen con sus caracteres; vence en menos de dos minutos.',
-    'F.931': 'F.931 · Cargas sociales. ARCA pide este CAPTCHA. Respondé a esta imagen con sus caracteres; vence en menos de dos minutos.',
-    'Portal IVA':'Preparar período nuevo. ARCA pide este CAPTCHA. Respondé a esta imagen con sus caracteres; vence en menos de dos minutos.',
+    'F.931': 'DDJJ F.931 a Excel. ARCA pide este CAPTCHA. Respondé a esta imagen con sus caracteres; vence en menos de dos minutos.',
+    'Portal IVA':'Portal IVA. ARCA pide este CAPTCHA. Respondé a esta imagen con sus caracteres; vence en menos de dos minutos.',
     'Rentas Tucumán':'Consulta de Tucumán. Rentas Tucumán pide este código de seguridad. Respondé a esta imagen con sus caracteres; vence en menos de dos minutos.',
 }
 

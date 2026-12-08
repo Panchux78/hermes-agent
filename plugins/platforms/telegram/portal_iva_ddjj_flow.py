@@ -244,7 +244,7 @@ async def run(flow, adapter, chat, thread, key, state):
         if proc is not None and proc.returncode is None:
             await flow._terminate_process(proc)
         code = str(exc) if re.fullmatch('[A-Z0-9_]{1,100}', str(exc)) else 'DDJJ_ERROR_TECNICO'
-        text = ('No se pudo completar DDJJ de IVA a Excel. No se modificó ARCA. '
+        text = ('No se pudo completar DDJJ IVA a Excel. No se modificó ARCA. '
                 'Revisá el resultado en Operaciones; el diagnóstico quedó preservado.')
         text = aviso or text
         await remaining('fallido', code.lower(), text)
