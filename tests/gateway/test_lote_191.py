@@ -109,7 +109,7 @@ def test_lote_de_deducciones_corre_solo_los_tildados():
         assert fake.sql[-1] == "SELECT console.fn_comarb_deducciones_lote_telegram(42,'07/2026','deducciones',ARRAY[2,3]::bigint[])::text;"
         texto = m.reply_text.await_args.args[0]
         assert 'Lote de 2 contribuyentes' in texto  # detalle de la 619: la palabra del panel and 'No incluidos (1)' in texto
-        assert botones(m.reply_text.await_args.kwargs['reply_markup']) == [('❌  Cancelar', 'cd:stop:5')]
+        assert botones(m.reply_text.await_args.kwargs['reply_markup']) == [('✕  Cancelar', 'cd:stop:5')]
     asyncio.run(scenario())
 
 
@@ -214,7 +214,11 @@ def test_preparar_por_lote_encola_tildados_por_periodo_y_explica_los_que_no():
         filas = [{'id': 1, 'nombre': 'RI Sintético', 'cuit': '30000000017', 'elegible': True},
                  {'id': 2, 'nombre': 'Mono Sintético', 'cuit': '20000000017', 'elegible': False, 'motivo': 'monotributo'}]
         cfg=dict(faltantes=[],valor=dict(prorrateo=False,modalidad=None,importador=False,tipo_importacion=None,exportador=False))
-        f, fake = flujo(PrepararLoteFlow, [filas, [[dict(nombre='RI Sintético',configuracion=cfg)]], [{'estado': 'encolada', 'id_lectura': 8, 'solicitados': 1,
+        # #199: entre la configuración y la cola está la revisión con la autorización expresa.
+        revision = {'estado': 'ok', 'huella': 'cd' * 32, 'texto': {'version': '2026-12-07', 'casilla': 'Declaro y autorizo.',
+                    'cartel_titulo': 'OPERACIÓN NO AUTORIZADA', 'cartel_cuerpo': 'No es posible continuar.'},
+                    'registros': [{'id_contribuyente': 1, 'contribuyente': 'RI Sintético', 'cuit': '30000000017', 'periodo': '10/2026'}]}
+        f, fake = flujo(PrepararLoteFlow, [filas, [[dict(nombre='RI Sintético',configuracion=cfg)]], [revision], [{'estado': 'encolada', 'id_lectura': 8, 'solicitados': 1,
             'no_incluidos': [{'id': 2, 'nombre': 'Mono Sintético', 'motivo': 'monotributo'}]}]])
         a = adapter()
         await f.callback(a, query('pp:lote'), 'pp:lote', 42, None, '42')
@@ -227,9 +231,13 @@ def test_preparar_por_lote_encola_tildados_por_periodo_y_explica_los_que_no():
         await f.callback(a, query(f'pp:la:{n}'), f'pp:la:{n}', 42, None, '42')
         await f.callback(a, query(f'pp:lc:{n}'), f'pp:lc:{n}', 42, None, '42')
         m = msg('10/2026'); await f.text(a, m); await confirm_period(f, a, 42, '42')
-        assert fake.sql[-1] == "SELECT console.fn_portal_iva_preparar_lote_telegram_v2(42,'10/2026',ARRAY[1]::bigint[])::text;"
-        texto = m.reply_text.await_args.args[0]
-        assert 'Preparar período nuevo' in texto and 'En espera de Preparar período nuevo.' in texto
+        assert fake.sql[-1] == "SELECT console.fn_portal_iva_preparar_revision_telegram(42,'10/2026',ARRAY[1]::bigint[])::text;"
+        await f.callback(a, query(f'pp:am:{n}'), f'pp:am:{n}', 42, None, '42')
+        await f.callback(a, query(f'pp:au:{n}'), f'pp:au:{n}', 42, None, '42')
+        assert fake.sql[-1] == ("SELECT console.fn_portal_iva_preparar_lote_telegram_v3(42,'10/2026',ARRAY[1]::bigint[],"
+                                '\'{"acepta": true, "texto_version": "2026-12-07", "huella": "' + 'cd' * 32 + '"}\'::jsonb)::text;')
+        texto = a._bot.send_message.await_args.kwargs['text']
+        assert 'Portal IVA' in texto and 'En espera de Portal IVA.' in texto
         assert 'monotributista' in texto
     asyncio.run(scenario())
 

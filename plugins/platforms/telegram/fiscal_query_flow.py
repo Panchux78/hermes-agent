@@ -31,7 +31,7 @@ from plugins.platforms.telegram.contributor_selector import (
 )
 
 logger = logging.getLogger(__name__)
-_WORKFLOW_MENU_CANCEL = "✖️ Cancelar"
+_WORKFLOW_MENU_CANCEL = "✕ Cancelar"
 _WORKFLOW_MENU_OUTPUT_DIR = str(_Path.home() / "hermes-workspace" / "output")
 _SCT_DISPATCH_TIMEOUT_SECONDS = 240
 _SCT_RESULT_PATTERN = re.compile(r"^result=([a-z0-9_]+)$", re.MULTILINE)
@@ -131,13 +131,13 @@ class FiscalQueryFlow:
 
     def _cancel_keyboard(self, state):
         return InlineKeyboardMarkup([[InlineKeyboardButton(
-            menu_label('❌', 'Cancelar'), callback_data=f'fq:cancel:{state.nonce}')]])
+            menu_label("✕", "Cancelar"), callback_data=f'fq:cancel:{state.nonce}')]])
 
     def _candidate_keyboard(self, state, rows):
         return ContributorOffer.from_rows(rows).keyboard(
             callback_prefix="fq",
             nonce=state.nonce,
-            cancel_text=menu_label("❌", "Cancelar"),
+            cancel_text=menu_label("✕", "Cancelar"),
             button_factory=InlineKeyboardButton,
             markup_factory=InlineKeyboardMarkup,
         )

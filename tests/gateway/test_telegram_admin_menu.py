@@ -33,8 +33,8 @@ def test_administration_button_only_appears_for_technical_user(monkeypatch):
         "\u200a" * 3 + "\u2800" * 3,
         "\u200a" * 3 + "\u2800" * 12,
         "\u200a" * 4 + "\u2800" * 7,
+        "\u200a" + "\u2800" * 7,  # #199: Administración va antes de Ayuda, como en el panel
         "\u2800" * 14,
-        "\u200a" + "\u2800" * 7,
     ]
 
 

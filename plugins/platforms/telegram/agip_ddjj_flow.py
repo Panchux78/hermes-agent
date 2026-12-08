@@ -173,7 +173,7 @@ class AgipDdjjFlow:
     @staticmethod
     def _cancel_keyboard(nonce: str) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
-            [[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"ad:cancel:{nonce}")]]
+            [[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"ad:cancel:{nonce}")]]
         )
 
     @staticmethod
@@ -181,7 +181,7 @@ class AgipDdjjFlow:
         return ContributorOffer.from_rows(candidates).keyboard(
             callback_prefix="ad",
             nonce=nonce,
-            cancel_text=menu_label("❌", "Cancelar"),
+            cancel_text=menu_label("✕", "Cancelar"),
             button_factory=InlineKeyboardButton,
             markup_factory=InlineKeyboardMarkup,
         )

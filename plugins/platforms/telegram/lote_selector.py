@@ -104,7 +104,7 @@ class Lote:
             lineas.append('Ningún cliente coincide con el filtro.' if self.filtro else 'No hay clientes para elegir.')
         return '\n'.join(lineas)
 
-    def teclado(self, prefix: str) -> InlineKeyboardMarkup:
+    def teclado(self, prefix: str, *, cartera: bool = False) -> InlineKeyboardMarkup:
         if not re.fullmatch(r'[a-z]{2}', prefix):
             raise ValueError('lote_prefijo_invalido')
         n = self.nonce
@@ -130,7 +130,10 @@ class Lote:
             rows.append([InlineKeyboardButton(menu_label('✕', 'Quitar filtro'), callback_data=f'{prefix}:lf:{n}')])
         if self.marcados:
             rows.append([InlineKeyboardButton(menu_label('✅', f'Continuar con {len(self.marcados)}'), callback_data=f'{prefix}:lc:{n}')])
-        rows.append([InlineKeyboardButton(menu_label('❌', 'Cancelar'), callback_data=f'{prefix}:cancel:{n}')])
+        if cartera and not self.marcados:
+            # #199: «todos» es una opción del mismo paso, no una entrada del menú.
+            rows.append([InlineKeyboardButton(menu_label('📋', 'Toda la cartera de IIBB'), callback_data=f'{prefix}:cartera')])
+        rows.append([InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'{prefix}:cancel:{n}')])
         return InlineKeyboardMarkup(rows)
 
 

@@ -158,7 +158,7 @@ class CruceIvaMesesFlow:
 
     @staticmethod
     def _stop(jid: int) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar el pedido"), callback_data=f"{PREFIX}:stop:{jid}")]])
+        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{PREFIX}:stop:{jid}")]])
 
     @staticmethod
     def _retry(jid: int) -> InlineKeyboardMarkup:

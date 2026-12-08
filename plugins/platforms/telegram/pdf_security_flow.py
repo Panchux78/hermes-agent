@@ -277,6 +277,6 @@ class PdfSecurityFlow:
         return InlineKeyboardMarkup(
             [
                 [InlineKeyboardButton(menu_label("✅", "Acepto y continuar"), callback_data=f"ps:unlock:accept:{nonce}")],
-                [InlineKeyboardButton(aligned_menu_label("pdf_consentimiento", "❌", "Cancelar"), callback_data=f"ps:cancel:{nonce}")],
+                [InlineKeyboardButton(aligned_menu_label("pdf_consentimiento", "✕", "Cancelar"), callback_data=f"ps:cancel:{nonce}")],
             ]
         )

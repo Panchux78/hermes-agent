@@ -1,5 +1,7 @@
 """Facturación de la planilla exclusivamente en el chat privado autenticado."""
 import asyncio
+from plugins.platforms.telegram import autorizacion_fiscal
+from plugins.platforms.telegram.menu_buttons import menu_label
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -114,7 +116,7 @@ class FacturacionFlow:
         options=[[InlineKeyboardButton('Descargar modelo',callback_data='fe:modelo')]]
         if preview:
             options.append([InlineKeyboardButton('Verificar en ARCA',callback_data=f'fe:confirm:{preview}')])
-        options.append([InlineKeyboardButton('Cancelar',callback_data=f'fe:cancel:{queued}' if queued else 'fe:cancel')] if active
+        options.append([InlineKeyboardButton(menu_label('✕','Cancelar'),callback_data=f'fe:cancel:{queued}' if queued else 'fe:cancel')] if active
                        else [InlineKeyboardButton('‹ Preparar',callback_data='om:arca_preparar')])
         return InlineKeyboardMarkup(options)
 
@@ -137,13 +139,23 @@ class FacturacionFlow:
             await query.answer('La revisión de facturación no está disponible.')
             return
         key=(chat,user)
-        match=re.fullmatch(r'fe:emit:(\d{1,18}):([a-zA-Z0-9_-]{10,24})',data)
+        match=re.fullmatch(r'fe:(emit|am):(\d{1,18}):([a-zA-Z0-9_-]{10,24})',data)
         if match:
-            jid=int(match[1])
+            jid=int(match[2])
             current=self.confirmaciones.get(key)
-            if (not current or current[:2]!=(jid,match[2]) or current[2]<=monotonic()
+            if (not current or current[:2]!=(jid,match[3]) or current[2]<=monotonic()
                     or query.message.message_id!=current[4] or key in self.busy or key in self.jobs):
                 await query.answer('Esta confirmación no está vigente. Revisá Operaciones.')
+                return
+            # #199: la emisión pide la autorización expresa; la casilla nace sin marcar.
+            aut=current[5]
+            if match[1]=='am':
+                aut['marcada']=not aut['marcada']
+                await query.answer('Casilla marcada' if aut['marcada'] else 'Casilla sin marcar')
+                await query.edit_message_text(autorizacion_fiscal.mensaje(aut['detalle'],aut),reply_markup=self._teclado_emision(jid,match[3],aut))
+                return
+            if not aut['marcada']:
+                await autorizacion_fiscal.avisar_sin_marcar(query,query.message.reply_text,aut)
                 return
             origin=origen_callback_confirmado(actor)
             if not origin:
@@ -153,7 +165,15 @@ class FacturacionFlow:
             self.busy.add(key)
             try:
                 result=await asyncio.to_thread(self._emision,actor,jid,'emitir',
-                                               {'confirmo':True,'filas':current[3]},origin=origin)
+                                               {'confirmo':True,'filas':current[3],
+                                                'autorizacion':autorizacion_fiscal.aceptacion(aut)},origin=origin)
+                if result and result.get('estado') in ('autorizacion_invalidada','texto_desactualizado','sin_autorizacion'):
+                    await query.answer('No se emitió nada.')
+                    await query.message.reply_text(
+                        autorizacion_fiscal.INVALIDADA if result['estado']=='autorizacion_invalidada' else
+                        autorizacion_fiscal.DESACTUALIZADA if result['estado']=='texto_desactualizado' else
+                        autorizacion_fiscal.cartel(aut)+'\n\nNo se emitió nada.')
+                    return
                 if not result or not result.get('id_emision'):
                     await query.answer('No pude confirmar el inicio. Revisá Operaciones.')
                     return
@@ -297,6 +317,12 @@ class FacturacionFlow:
             caption=f'Facturación electrónica · {titulo}\n{summary} · {blocked} no disponibles · {obs} {"fila" if obs==1 else "filas"} para corregir.\nNo se emitió nada.{ref}',
             reply_markup=self._menu(active=bool(preview),preview=preview))
 
+    @staticmethod
+    def _teclado_emision(jid,nonce,aut):
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton(menu_label('☑' if aut['marcada'] else '☐','Casilla marcada' if aut['marcada'] else 'Marcar la casilla'),callback_data=f'fe:am:{jid}:{nonce}')],
+            [InlineKeyboardButton(menu_label('✅','Autorizar y emitir'),callback_data=f'fe:emit:{jid}:{nonce}')]])
+
     async def _ofrecer_emision(self,msg,key,actor,jid,revision):
         estado=await asyncio.to_thread(self._emision,actor,jid,'estado')
         filas=[r['fila'] for r in (estado or {}).get('filas',[]) if r['estado']=='verificada']
@@ -318,11 +344,18 @@ class FacturacionFlow:
             bloques[-1]+='\n\n'+parte
         for texto in bloques[:-1]:
             await msg.reply_text(texto)
-        sent=await msg.reply_text(
-            bloques[-1]+'\n\nSi tocás Emitir, ContaBot va a solicitar el CAE a ARCA.',
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Emitir',callback_data=f'fe:emit:{jid}:{nonce}')]]))
+        a=(estado or {}).get('autorizacion')
+        aut=autorizacion_fiscal.nueva({'texto':a,'huella':a.get('huella')}) if isinstance(a,dict) else None
+        if aut is None:
+            await msg.reply_text(bloques[-1]+'\n\nNo pude preparar la autorización de la emisión. No se emitió nada; revisá Operaciones.')
+            return
+        aut['detalle']=bloques[-1]+'\n\nSi autorizás, ContaBot va a solicitar el CAE a ARCA.'
+        if len(autorizacion_fiscal.mensaje(aut['detalle'],aut))>3900:
+            await msg.reply_text(bloques[-1])
+            aut['detalle']='El detalle de los comprobantes está en los mensajes anteriores.\n\nSi autorizás, ContaBot va a solicitar el CAE a ARCA.'
+        sent=await msg.reply_text(autorizacion_fiscal.mensaje(aut['detalle'],aut),reply_markup=self._teclado_emision(jid,nonce,aut))
         self.confirmaciones={k:v for k,v in self.confirmaciones.items() if v[2]>monotonic()}
-        self.confirmaciones[key]=(jid,nonce,monotonic()+7200,filas,sent.message_id)
+        self.confirmaciones[key]=(jid,nonce,monotonic()+7200,filas,sent.message_id,aut)
 
     async def _entregar_emision(self,msg,actor,previa):
         result=await asyncio.to_thread(self._emision,actor,previa,'estado')

@@ -244,7 +244,7 @@ class PeriodCandidate:
 def _keyboard(prefix, nonce):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(menu_label(icon, label), callback_data=f'{prefix}:period:{action}:{nonce}')]
-        for icon, label, action in [('✅', 'Sí, consultar', 'yes'), ('✏️', 'Corregir', 'edit'), ('❌', 'Cancelar', 'cancel')]
+        for icon, label, action in [('✅', 'Sí, consultar', 'yes'), ('✏️', 'Corregir', 'edit'), ('✕', 'Cancelar', 'cancel')]
     ])
 
 
@@ -325,7 +325,7 @@ async def period_callback(state, query, data, *, prefix, is_current, discard):
         await candidate.send('Cancelado. No se inició la consulta.')
     elif action == 'edit':
         state.period_candidate = None
-        cancel = InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌', 'Cancelar'),
+        cancel = InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),
             callback_data=f'{prefix}:period:cancel:{state.nonce}')]])
         await candidate.send(SPECS[candidate.operation].prompt, reply_markup=cancel)
     else:

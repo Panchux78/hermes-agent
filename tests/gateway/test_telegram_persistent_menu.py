@@ -136,7 +136,7 @@ def test_organisms_menu_separates_tax_authorities(monkeypatch):
                 [{"text": "🏔️  Córdoba", "callback_data": "om:cordoba"}],
                 [{"text": "🤝  COMARB", "callback_data": "om:comarb"}],
                 [
-                    {"text": "‹  Menú", "callback_data": "om:main"},
+                    {"text": "‹  Volver", "callback_data": "om:main"},
                     {"text": "✕  Cerrar", "callback_data": "om:close"},
                 ],
             ],
@@ -196,7 +196,7 @@ def test_photo_menu_navigation_edits_the_caption(monkeypatch):
                 ],
                 [{"text": "⚖️  Conciliación con el mayor" + "\u200a" * 2 + "\u2800" * 7, "callback_data": "cm:start"}],
                 [
-                    {"text": "‹  Menú", "callback_data": "om:main"},
+                    {"text": "‹  Volver", "callback_data": "om:main"},
                     {"text": "✕  Cerrar", "callback_data": "om:close"},
                 ],
             ],
@@ -206,37 +206,29 @@ def test_photo_menu_navigation_edits_the_caption(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_each_tax_authority_separates_query_prepare_and_present(monkeypatch):
+def test_only_arca_separates_query_and_prepare(monkeypatch):
+    """#199: las etapas se muestran sólo donde hay más de una con funciones. Hoy, ARCA."""
     import plugins.platforms.telegram.adapter as adapter_module
 
     monkeypatch.setattr(adapter_module, "InlineKeyboardButton", lambda text, callback_data: {"text": text, "callback_data": callback_data})
     monkeypatch.setattr(adapter_module, "InlineKeyboardMarkup", lambda rows: rows)
 
-    for authority in ("arca", "agip", "arba"):
-        assert TelegramAdapter._menu_panel_keyboard(authority) == [
-            [
-                {
-                    "text": "🔎  Consultar",
-                    "callback_data": f"om:{authority}_consultar",
-                }
-            ],
-            [
-                {
-                    "text": "🧾  Preparar" + "\u200a" * 2,
-                    "callback_data": f"om:{authority}_preparar",
-                },
-            ],
-            [
-                {
-                    "text": "📤  Presentar",
-                    "callback_data": f"om:{authority}_presentar",
-                }
-            ],
-            [
-                {"text": "‹  Organismos", "callback_data": "om:organismos"},
-                {"text": "✕  Cerrar", "callback_data": "om:close"},
-            ],
-        ]
+    assert TelegramAdapter._menu_panel_keyboard("arca") == [
+        [{"text": "🔎  Consultar", "callback_data": "om:arca_consultar"}],
+        [{"text": "🧾  Preparar" + "\u200a" * 2, "callback_data": "om:arca_preparar"}],
+        [
+            {"text": "‹  Volver", "callback_data": "om:organismos"},
+            {"text": "✕  Cerrar", "callback_data": "om:close"},
+        ],
+    ]
+    assert TelegramAdapter._menu_panel_keyboard("agip") == [
+        [{"text": "🧾  DDJJ de IIBB", "callback_data": "ad:start"}],
+        [{"text": "📑  Retenciones y Percepciones", "callback_data": "ar:lote"}],
+        [
+            {"text": "‹  Volver", "callback_data": "om:organismos"},
+            {"text": "✕  Cerrar", "callback_data": "om:close"},
+        ],
+    ]
 
 
 def test_implemented_tax_actions_reuse_existing_flows(monkeypatch):
@@ -249,54 +241,39 @@ def test_implemented_tax_actions_reuse_existing_flows(monkeypatch):
     )
     monkeypatch.setattr(adapter_module, "InlineKeyboardMarkup", lambda rows: rows)
 
-    assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[0] == [
+    consultar = TelegramAdapter._menu_panel_keyboard("arca_consultar")
+    assert [row[0]["callback_data"] for row in consultar[:-1]] == [
+        "ve:start", "ci:start", "pa:externo", "apo:uno", "pi:mr", "fq:sct", "fq:ccma", "pi:mc",
+        "om:arca_libros", "pi:ddjj", "pi:f931",
+    ]
+    assert consultar[0] == [
         {"text": aligned_menu_label("arca_consultar", "📅", "Vencimientos"), "callback_data": "ve:start"}
     ]
-    assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[1] == [
-        {"text": aligned_menu_label("arca_consultar", "📥", "CSV de períodos presentados"), "callback_data": "pi:descargar"}
+    # Libros IVA: una entrada; el formato elige entre los dos caminos que ya existían.
+    assert [row[0]["callback_data"] for row in TelegramAdapter._menu_panel_keyboard("arca_libros")[:-1]] == ["pi:lote", "pi:descargar"]
+    assert [row[0]["callback_data"] for row in TelegramAdapter._menu_panel_keyboard("arca_preparar")[:-1]] == [
+        "pp:lote", "om:panel_f8010", "om:panel_despachos", "pa:uno", "fe:start",
     ]
-    assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[2] == [
-        {"text": aligned_menu_label("arca_consultar", "📚", "Lote de Libros IVA"), "callback_data": "pi:lote"}
-    ]
-    assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[3] == [
-        {"text": aligned_menu_label("arca_consultar", "🧾", "DDJJ de IVA a Excel"), "callback_data": "pi:ddjj"}
-    ]
-    assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[4] == [
-        {"text": aligned_menu_label("arca_consultar", "🧾", "F.931 · Cargas sociales"), "callback_data": "pi:f931"}
-    ]
-    assert TelegramAdapter._menu_panel_keyboard("arca_consultar")[5] == [
-        {"text": aligned_menu_label("arca_consultar", "🪪", "Constancias"), "callback_data": "ci:start"}
-    ]
-    assert TelegramAdapter._menu_panel_keyboard("arca_preparar")[0] == [
-        {"text": "🧾  Preparar período nuevo", "callback_data": "om:arca_preparar_nuevo"}
-    ]
-    # #191: «Un cliente» es el flujo de siempre; «Elegir clientes», el lote.
-    assert [row[0]["callback_data"] for row in TelegramAdapter._menu_panel_keyboard("arca_preparar_nuevo")[:2]] == ["pi:generar", "pp:lote"]
-    assert TelegramAdapter._menu_panel_keyboard("agip_consultar")[0] == [
+    assert TelegramAdapter._menu_panel_keyboard("agip")[0] == [
         {"text": "🧾  DDJJ de IIBB", "callback_data": "ad:start"}
     ]
 
+    # Botones de mensajes anteriores: no ejecutan nada por sí solos, muestran un nivel vigente.
     for page in (
         "arca_presentar",
+        "agip_consultar",
         "agip_preparar",
         "agip_presentar",
-        "arba_consultar",
-        "arba_preparar",
-        "arba_presentar",
+        "comarb_consultar",
     ):
-        assert all(
-            button["callback_data"].startswith("om:")
-            for row in TelegramAdapter._menu_panel_keyboard(page)
-            for button in row
-        )
+        assert TelegramAdapter._menu_panel_keyboard(page)[-1][0]["text"] == "‹  Volver"
 
 
 def test_arca_query_fixed_buttons_have_explicit_visual_compensation():
     expected = {
         "Vencimientos": (12, 0),
-        "CSV de períodos presentados": (1, 0),
-        "Lote de Libros IVA": (7, 3),
-        "DDJJ de IVA a Excel": (7, 3),
+        "Libros IVA": (13, 0),
+        "DDJJ IVA a Excel": (8, 2),
         "CCMA Obligaciones y pagos": (1, 3),
         "SCT Estado de cumplimiento": (1, 2),
     }
@@ -306,9 +283,9 @@ def test_arca_query_fixed_buttons_have_explicit_visual_compensation():
 
     label = aligned_menu_label("arca_consultar", "📅", "Vencimientos")
     assert label == f"📅  Vencimientos{BRAILLE_PATTERN_BLANK * 12}"
-    batch_label = aligned_menu_label("arca_consultar", "📚", "Lote de Libros IVA")
+    batch_label = aligned_menu_label("arca_consultar", "🧾", "DDJJ F.931 a Excel")
     assert batch_label == (
-        f"📚  Lote de Libros IVA{HAIR_SPACE * 3}{BRAILLE_PATTERN_BLANK * 7}"
+        f"🧾  DDJJ F.931 a Excel{HAIR_SPACE * 3}{BRAILLE_PATTERN_BLANK * 7}"
     )
 
 
@@ -329,7 +306,7 @@ def test_pdf_tools_are_separate_from_accounting_preparation(monkeypatch):
         [{"text": "🔒  Proteger PDF" + "\u2800" * 3, "callback_data": "ps:protect:start"}],
         [{"text": "🔓  Desbloquear PDF", "callback_data": "ps:unlock:start"}],
         [
-            {"text": "‹  Menú", "callback_data": "om:main"},
+            {"text": "‹  Volver", "callback_data": "om:main"},
             {"text": "✕  Cerrar", "callback_data": "om:close"},
         ],
     ]
@@ -399,7 +376,7 @@ def test_help_menu_offers_real_information_and_free_query_actions(monkeypatch):
         [{"text": "ℹ️  Qué hace ContaBot", "callback_data": "om:que_hace"}],
         [{"text": "💬  Hacer una consulta" + "\u200a", "callback_data": "om:consulta"}],
         [
-            {"text": "‹  Menú", "callback_data": "om:main"},
+            {"text": "‹  Volver", "callback_data": "om:main"},
             {"text": "✕  Cerrar", "callback_data": "om:close"},
         ],
     ]

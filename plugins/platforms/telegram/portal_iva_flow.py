@@ -353,14 +353,14 @@ class PortalIvaFlow:
 
     @staticmethod
     def _cancel_keyboard(nonce: str) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"pi:cancel:{nonce}")]])
+        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"pi:cancel:{nonce}")]])
 
     @staticmethod
     def _candidate_keyboard(candidates: list[dict[str, Any]], nonce: str) -> InlineKeyboardMarkup:
         return ContributorOffer.from_rows(candidates).keyboard(
             callback_prefix="pi",
             nonce=nonce,
-            cancel_text=menu_label("❌", "Cancelar"),
+            cancel_text=menu_label("✕", "Cancelar"),
             button_factory=InlineKeyboardButton,
             markup_factory=InlineKeyboardMarkup,
         )
@@ -715,7 +715,7 @@ class PortalIvaFlow:
             preparar = adapter._provinciales_iibb_flows['pp']
             self.states.pop(key,None)
             return await preparar.encolar_uno(adapter,chat_id,state.user_id,state.nonce,checked[0],
-                f'{period[5:]}/{period[:4]}',sender(adapter,chat_id,thread_id))
+                f'{period[5:]}/{period[:4]}',sender(adapter,chat_id,thread_id),thread_id)
         from plugins.platforms.telegram.consultas_arca_cola import encolar_libros
         self.states.pop(key,None)
         return await encolar_libros(self,adapter,chat_id,state,[state.contributor_id],period,period)

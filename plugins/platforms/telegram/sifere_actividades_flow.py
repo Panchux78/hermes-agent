@@ -27,7 +27,7 @@ def resumen_actividades(row):
 class SifereActividadesFlow(ComarbDeduccionesFlow):
     callback_prefix='sa'
     title=TITLE
-    back_page='om:comarb_consultar'
+    back_page='om:comarb'
 
     def cancel_pending(self,chat_id,thread_id,user_id):self.states.pop(self._key(chat_id,thread_id,user_id),None)
 
@@ -82,7 +82,7 @@ class SifereActividadesFlow(ComarbDeduccionesFlow):
             state.periodo=period;state.actividades=acts;state.stage='actividad'
             rows=[[InlineKeyboardButton(menu_label('📄',a['codigo']+' · '+a['descripcion']),callback_data=f"sa:actividad:{state.nonce}:{a['codigo']}")] for a in acts]
             rows.append([InlineKeyboardButton(menu_label('📝','Dejar sin asignar'),callback_data=f'sa:actividad:{state.nonce}:pendiente')])
-            rows.append([InlineKeyboardButton(menu_label('❌','Cancelar'),callback_data=f'sa:cancel:{state.nonce}')])
+            rows.append([InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'sa:cancel:{state.nonce}')])
             await msg.reply_text(f"{state.contributor['nombre']} · {period}\nHay varias actividades. Elegí una sólo si todas las ventas corresponden a ella. Si necesitás discriminarlas, dejalas sin asignar: el control las marcará para revisión. No se guarda un predeterminado permanente.",reply_markup=InlineKeyboardMarkup(rows));return True
         return await self._encolar_actividad(adapter,state,key,period,acts[0]['codigo'] if acts else None,msg.reply_text)
 
@@ -98,7 +98,7 @@ class SifereActividadesFlow(ComarbDeduccionesFlow):
             await send(self.rechazos.get(r.get('estado'),'No pude confirmar el pedido. Revisá Operaciones antes de repetirlo.'),reply_markup=self._back());return True
         jid=int(r['id_consulta']);head=TITLE+' · '+state.contributor['nombre']+' · '+period
         status=await send(head+'\nEn espera de la preparación. No se importa ni presenta ninguna DDJJ.',
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌','Cancelar'),callback_data=f'sa:stop:{jid}')]]))
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'sa:stop:{jid}')]]))
         self.watchers[jid]=asyncio.create_task(self._watch_preparacion(status,actor,jid,head))
         return True
 
@@ -113,6 +113,6 @@ class SifereActividadesFlow(ComarbDeduccionesFlow):
                 terminal=r[0]['estado'] in ('terminada','error','cancelada')
                 text=head+'\n'+('Preparación finalizada. Se verificará la entrega.' if terminal else (r[0].get('actual') or {}).get('progreso','En espera.'))
                 if text!=last:
-                    await message.edit_text(text,reply_markup=None if terminal else InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌','Cancelar'),callback_data=f'sa:stop:{jid}')]]));last=text
+                    await message.edit_text(text,reply_markup=None if terminal else InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'sa:stop:{jid}')]]));last=text
                 if terminal:return
         finally:self.watchers.pop(jid,None)

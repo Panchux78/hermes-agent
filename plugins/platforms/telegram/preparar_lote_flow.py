@@ -1,4 +1,4 @@
-"""#191: ARCA › Preparar › Preparar período nuevo › Elegir clientes (lote = tildados × un período).
+"""#191/#199: ARCA › Preparar › Portal IVA (contribuyentes tildados × un período, con autorización).
 
 Mismo selector, período, avance y cancelación que Deducciones de IIBB; la cola es la fiscal común
 (operación portal_iva_generar) y la atiende el worker de Portal IVA con el ejecutor de un cliente.
@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
-from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, RECHAZOS, State
+from plugins.platforms.telegram import autorizacion_fiscal
+from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, FiscalScope, RECHAZOS, State, _STATE_TTL_SECONDS
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.portal_iva_flow import _IVA_INELIGIBLE
 
 logger = logging.getLogger(__name__)
-TITULO = '🧾 Preparar período nuevo'
+TITULO = '🧾 Portal IVA'
 CANCELADA_ANTES = 'No se preparó: cancelaste la corrida antes de llegar a este contribuyente.'
 
 
@@ -24,10 +26,11 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
     callback_prefix = 'pp'
     title = TITULO
     organismo = 'ARCA'
-    back_page = 'om:arca_preparar_nuevo'
+    back_page = 'om:arca_preparar'
     operacion = 'portal_iva_generar'
+    cartera_en_selector = False
     lote_funcion = 'preparar'
-    espera = 'En espera de Preparar período nuevo.'
+    espera = 'En espera de Portal IVA.'
     rechazos = {**RECHAZOS,
         'periodo_invalido': 'Elegí un período MM/AAAA que no sea posterior al mes actual.',
         'lote_invalido': 'Elegí entre 1 y 100 clientes.',
@@ -36,31 +39,52 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
         'ocupado': 'Ya hay una consulta fiscal en curso en tu estudio. Esperá que termine o cancelala; no se inició otra.',
         'sin_permiso': 'Tu usuario no tiene permiso para preparar períodos. No se ingresó a ARCA.'}
 
-    async def encolar_uno(self, adapter, chat, actor, nonce, item, periodo, send):
-        state = State(actor,nonce,'confirmar','uno',contributor=item)
-        return await super()._encolar(adapter,chat,state,periodo,send)
+    async def encolar_uno(self, adapter, chat, actor, nonce, item, periodo, send, thread_id=None):
+        # Botón anterior de «Un cliente»: mismo paso de autorización que el selector.
+        state = State(actor,nonce,'confirmar','uno',contributor=item,clave=self._key(chat,thread_id,actor))
+        return await self._pedir_autorizacion(state,periodo,send)
 
     def _lote_titulo(self) -> str:
-        return (f'{TITULO} · Elegir clientes\nPrepara el período en Portal IVA (crea el borrador si no existe e importa '
-                'los comprobantes de ARCA) y te manda los libros. Sólo aparecen los Responsables Inscriptos '
+        return ('ARCA › Preparar › Portal IVA\nPaso 1 · Contribuyentes\n'
+                'Crea el período en Portal IVA, si no existe, e importa los comprobantes de ARCA. Cambia algo en ARCA: '
+                'antes de hacerlo vas a revisar el detalle y autorizarlo. Sólo aparecen los Responsables Inscriptos '
                 'con un acceso ARCA comprobado.')
 
+    @staticmethod
+    def _ids(state) -> str:
+        return ','.join(str(int(i['id'])) for i in (state.lote.elegidos if state.modo == 'lote' else [state.contributor]))
+
     def _lote_sql(self, actor: int, state, period: str) -> str:
-        ids = ','.join(str(int(i['id'])) for i in state.lote.elegidos)
-        return f"SELECT console.fn_portal_iva_preparar_lote_telegram_v2({actor},'{period}',ARRAY[{ids}]::bigint[])::text;"
+        return (f"SELECT console.fn_portal_iva_preparar_lote_telegram_v3({actor},'{period}',ARRAY[{self._ids(state)}]::bigint[],"
+                f"{autorizacion_fiscal.literal_sql(state.autorizacion)})::text;")
+
+    _pedir_sql = _lote_sql
 
     def _no_incluidos(self, filas: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [{**f, 'motivo': f['motivo'] if str(f.get('motivo','')).startswith('Completá Ficha › Impuestos › IVA:') else _IVA_INELIGIBLE.get(f.get('motivo'), 'No se puede preparar con tu acceso actual.')} for f in filas]
 
     async def _respuesta(self,send,state,period,answer):
-        if answer and answer.get('estado')=='sin_configuracion':
+        estado = answer.get('estado') if answer else None
+        if estado=='sin_configuracion':
             from plugins.platforms.telegram.iva_configuracion import dividir
             text='No se inició ARCA. Completá las fichas antes de preparar:\n'+'\n'.join(f"• {r['nombre']}: {r['motivo']}" for r in self._no_incluidos(answer.get('no_incluidos') or []))
             for chunk in dividir(text):await send(chunk,reply_markup=self._back())
             return True
+        if estado in ('sin_autorizacion','autorizacion_invalidada','texto_desactualizado'):
+            aut = state.autorizacion or {}
+            await send(autorizacion_fiscal.INVALIDADA if estado=='autorizacion_invalidada' else
+                       autorizacion_fiscal.DESACTUALIZADA if estado=='texto_desactualizado' else
+                       (autorizacion_fiscal.cartel(aut) if aut else 'OPERACIÓN NO AUTORIZADA') + '\n\nNo se ingresó a ARCA.',
+                       reply_markup=self._back())
+            return True
         return await super()._respuesta(send,state,period,answer)
 
+    async def _submit_period(self, adapter, msg, state, key, selection):
+        state.clave = key
+        return await super()._submit_period(adapter, msg, state, key, selection)
+
     async def _encolar(self,adapter,chat_id,state,period,send):
+        """Tras elegir contribuyentes y período: configuración, revisión y pedido de autorización (#199)."""
         from plugins.platforms.telegram.iva_configuracion import consulta,mensajes_lote
         try:
             ids=[int(i['id']) for i in state.lote.elegidos]
@@ -71,11 +95,85 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
         except Exception:
             await send('No se pudo comprobar la configuración de IVA. No se inició ARCA.',reply_markup=self._back())
             return True
-        return await super()._encolar(adapter,chat_id,state,period,send)
+        return await self._pedir_autorizacion(state,period,send)
 
-    def _pedir_sql(self, actor, state, period):
-        cid = int(state.contributor['id'])
-        return f"SELECT console.fn_portal_iva_preparar_lote_telegram_v2({actor},'{period}',ARRAY[{cid}]::bigint[])::text;"
+    async def _pedir_autorizacion(self,state,period,send):
+        from plugins.platforms.telegram.iva_configuracion import dividir
+        actor = FiscalScope._telegram_id(state.user_id)
+        try:
+            rows = await asyncio.to_thread(self._write,
+                f"SELECT console.fn_portal_iva_preparar_revision_telegram({actor},'{period}',ARRAY[{self._ids(state)}]::bigint[])::text;")
+            rev = rows[0] if len(rows)==1 and isinstance(rows[0],dict) else None
+        except Exception:
+            rev = None
+        if rev is not None and rev.get('estado')=='sin_permiso':
+            await send(self.rechazos['sin_permiso'],reply_markup=self._back())
+            return True
+        registros = [r for r in (rev or {}).get('registros') or [] if isinstance(r,dict)]
+        aut = autorizacion_fiscal.nueva(rev) if registros else None
+        if aut is None or not state.clave:
+            await send('No hay nada para crear en ARCA con esa selección, o no pude armar la revisión. No se ingresó a ARCA.' if rev is not None else
+                       'No pude armar la revisión de lo que se va a hacer. No se ingresó a ARCA.',reply_markup=self._back())
+            return True
+        pedidos = len(state.lote.elegidos) if state.modo=='lote' else 1
+        detalle = (f'ARCA › Preparar › Portal IVA · {period}\nRevisión y autorización\n\n'
+                   f'Se va a crear el período en Portal IVA, si no existe, e importar los comprobantes de ARCA para '
+                   f'{len(registros)} de {pedidos} contribuyentes:\n'
+                   + '\n'.join(f"• {r.get('contribuyente')} · CUIT {r.get('cuit')} · {r.get('periodo')}" for r in registros)
+                   + ('\n\nEl resto no se incluye: le falta completar la ficha o no tiene un acceso ARCA utilizable.' if pedidos>len(registros) else '')
+                   + '\n\nNo se presenta ninguna declaración jurada.')
+        aut['accion'] = f'Autorizar y crear en ARCA · {len(registros)}'
+        partes = dividir(autorizacion_fiscal.mensaje(detalle,aut),3300)
+        # El detalle largo va antes; el mensaje con la casilla y los botones es el último y es corto.
+        if len(partes) > 1:
+            for chunk in dividir(detalle):await send(chunk)
+            aut['detalle'] = f'ARCA › Preparar › Portal IVA · {period}\nRevisión y autorización\n\nEl detalle de los {len(registros)} contribuyentes está en los mensajes anteriores.'
+        else:
+            aut['detalle'] = detalle
+        state.stage='autorizar'; state.periodo=period; state.autorizacion=aut; state.created_at=time.monotonic()
+        self.states[state.clave]=state
+        await send(autorizacion_fiscal.mensaje(aut['detalle'],aut),reply_markup=autorizacion_fiscal.teclado(self.callback_prefix,state.nonce,aut,aut['accion']))
+        return True
+
+    async def callback(self, adapter, query, data: str, chat_id: Any, thread_id: Any, user_id: str) -> bool:
+        parts = data.split(':')
+        if len(parts)==3 and parts[0]==self.callback_prefix and parts[1] in ('am','au'):
+            key = self._key(chat_id, thread_id, user_id)
+            state = self.states.get(key)
+            send = lambda text, reply_markup=None: adapter._bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+            if (not state or state.stage!='autorizar' or state.nonce!=parts[2] or not state.autorizacion
+                    or time.monotonic()-state.created_at > _STATE_TTL_SECONDS):
+                if state and state.stage=='autorizar' and state.nonce==parts[2]:
+                    self.states.pop(key,None)
+                await query.answer(autorizacion_fiscal.VENCIDA[:200], show_alert=True)
+                return True
+            aut = state.autorizacion
+            if parts[1]=='am':
+                aut['marcada'] = not aut['marcada']
+                await query.answer('Casilla marcada' if aut['marcada'] else 'Casilla sin marcar')
+                await query.edit_message_text(autorizacion_fiscal.mensaje(aut['detalle'],aut),
+                    reply_markup=autorizacion_fiscal.teclado(self.callback_prefix,state.nonce,aut,aut['accion']))
+                return True
+            if not aut['marcada']:
+                await autorizacion_fiscal.avisar_sin_marcar(query,send,aut)
+                return True
+            await query.answer('Autorizado')
+            self.states.pop(key,None)
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            # La base vuelve a calcular la huella: si algo cambió desde la revisión, no encola nada.
+            return await ComarbDeduccionesFlow._encolar(self,adapter,chat_id,state,state.periodo,send)
+        return await super().callback(adapter, query, data, chat_id, thread_id, user_id)
+
+    async def text(self, adapter, msg) -> bool:
+        user_id = str(getattr(msg.from_user, 'id', ''))
+        state = self.states.get(self._key(msg.chat_id, getattr(msg, 'message_thread_id', None), user_id))
+        if state is not None and state.stage=='autorizar' and time.monotonic()-state.created_at <= _STATE_TTL_SECONDS:
+            await msg.reply_text('Marcá la casilla y tocá el botón de autorizar, o «Cancelar», en el mensaje anterior. No se cambió nada en ARCA.')
+            return True
+        return await super().text(adapter, msg)
 
 
 class PrepararLoteEntregas:

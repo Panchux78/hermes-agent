@@ -694,11 +694,11 @@ class BatchPdfXlsxFlow:
 
     @staticmethod
     def _cancel_keyboard(callback: str) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=callback)]])
+        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=callback)]])
 
     @staticmethod
     def _confirmation_keyboard(batch_id: str) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([
             [InlineKeyboardButton(menu_label("✅", "Procesar lote"), callback_data=f"bx:p:{batch_id}")],
-            [InlineKeyboardButton(aligned_menu_label("lote_confirmacion", "❌", "Cancelar"), callback_data=f"bx:c:{batch_id}")],
+            [InlineKeyboardButton(aligned_menu_label("lote_confirmacion", "✕", "Cancelar"), callback_data=f"bx:c:{batch_id}")],
         ])
