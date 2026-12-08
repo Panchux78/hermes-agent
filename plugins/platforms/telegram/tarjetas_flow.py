@@ -28,6 +28,8 @@ class Carga:
 
 class TarjetasFlow:
     def __init__(self, project_dir, runtime_python):
+        # La instalación central fija el release en el entorno de su unidad.
+        project_dir = project_dir or os.environ.get('CONTABOT_PROJECT_DIR')
         self.script = Path(project_dir) / 'scripts/bancos/tarjetas/telegram_cola.py' if project_dir else None
         self.python = str(runtime_python)
         self.pendientes: dict[tuple[int, int], Carga] = {}

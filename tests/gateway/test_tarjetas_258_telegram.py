@@ -56,3 +56,16 @@ def test_entrega_solo_el_excel_del_pedido_verificado(tmp_path, monkeypatch):
         send.assert_awaited_once()
 
     asyncio.run(escenario())
+
+
+def test_usa_release_del_servicio_cuando_el_perfil_no_define_el_proyecto(tmp_path, monkeypatch):
+    cola = tmp_path / 'scripts/bancos/tarjetas/telegram_cola.py'
+    cola.parent.mkdir(parents=True)
+    cola.write_text('print("null")\n')
+    monkeypatch.setenv('CONTABOT_PROJECT_DIR', str(tmp_path))
+    flow = TarjetasFlow(None, sys.executable)
+    assert flow.script == cola
+    assert asyncio.run(flow._ejecutar('estado', 10)) is None
+
+    configurado = tmp_path / 'estudio'
+    assert TarjetasFlow(configurado, sys.executable).script.is_relative_to(configurado)
