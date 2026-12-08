@@ -34,7 +34,7 @@ class ComarbPresentadasFlow(ComarbDeduccionesFlow):
         self.states.pop(self._key(chat_id, thread_id, user_id), None)
 
     def _cancel_keyboard(self, state):
-        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌','Cancelar'),
+        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),
             callback_data=f'dj:cancel:{state.nonce}')]])
 
     async def _ask_period(self, adapter, chat_id, state, item):
@@ -156,7 +156,7 @@ class ComarbPresentadasFlow(ComarbDeduccionesFlow):
         summary = '\nIncluye la hoja Resumen con los meses del lote.' if len(periods) >= 2 else ''
         status = await msg.reply_text(head+'\nPeríodos: '+', '.join(periods)+
             '\nEn espera de la consulta. Recibirás un único Excel con las hojas MM-AAAA.'+summary,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌','Cancelar'),callback_data=f'dj:stop:{jid}')]]))
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'dj:stop:{jid}')]]))
         self.watchers[jid] = asyncio.create_task(self._watch(status, actor, jid, head, len(periods)))
         return True
 

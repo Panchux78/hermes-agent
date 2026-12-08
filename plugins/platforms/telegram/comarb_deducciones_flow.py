@@ -226,6 +226,8 @@ class State:
     offer: ContributorOffer | None = None
     lote: Lote | None = None
     periodo: str | None = None
+    autorizacion: dict[str, Any] | None = None  # #199: paso de autorización de quien cambia algo en un organismo
+    clave: str | None = None
     created_at: float = field(default_factory=time.monotonic)
 
 
@@ -241,7 +243,7 @@ class ComarbDeduccionesFlow:
     title = TITLE
     organismo = 'COMARB'
     rechazos = RECHAZOS
-    back_page = 'om:comarb_deducciones'
+    back_page = 'om:comarb'
     operacion = 'deducciones'
     lote_funcion = None  # #191: las consultas de IIBB piden la lista de su propia operación
     espera = 'En espera de la consulta de deducciones.'
@@ -351,7 +353,7 @@ class ComarbDeduccionesFlow:
                 text = self.cartera_text + "\n\n" + SPECS[self.callback_prefix].prompt
             await query.answer()
             await adapter._bot.send_message(chat_id=chat_id, text=text,
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{nonce}")]]))
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{nonce}")]]))
             return True
         state = self.states.get(key)
         if parts[1] in ACCIONES or parts[1] == "lc":
@@ -407,7 +409,7 @@ class ComarbDeduccionesFlow:
         state.offer = None
         await adapter._bot.send_message(chat_id=chat_id,
             text=f"{item['nombre']}.\n" + SPECS[self.callback_prefix].prompt,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
 
     # --- texto -------------------------------------------------------------
     async def text(self, adapter, msg) -> bool:
@@ -423,7 +425,7 @@ class ComarbDeduccionesFlow:
         if state.stage == "lote":
             state.lote.filtrar(msg.text)
             state.created_at = time.monotonic()
-            await msg.reply_text(state.lote.texto(self._lote_titulo()), reply_markup=state.lote.teclado(self.callback_prefix))
+            await msg.reply_text(state.lote.texto(self._lote_titulo()), reply_markup=state.lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector))
             return True
         if state.stage == "confirmar":
             await msg.reply_text("Tocá «Sí, consultar» o «Cancelar» en el mensaje anterior. No se consultó ningún organismo.")
@@ -447,7 +449,7 @@ class ComarbDeduccionesFlow:
                 state.offer = offer
                 await msg.reply_text("Hay más de un contribuyente con ese dato. Elegí uno:",
                     reply_markup=offer.keyboard(callback_prefix=self.callback_prefix, nonce=state.nonce,
-                                                cancel_text=menu_label("❌", "Cancelar")))
+                                                cancel_text=menu_label("✕", "Cancelar")))
             return True
         await propose_period(state, self.callback_prefix, msg.text, prefix=self.callback_prefix,
             send=msg.reply_text,
@@ -471,10 +473,10 @@ class ComarbDeduccionesFlow:
             fuera = f"\n{previa['sin_clave']} quedan afuera por no tener acceso utilizable a sus fuentes." if previa.get("sin_clave") else ""
             await msg.reply_text(
                 f"{self.title} · Cartera de IIBB · {period}\nVoy a consultar {previa['candidatos']} clientes, uno por uno.{fuera}\n"
-                "¿Sigo? Si querés elegir algunos, cancelá y usá «Elegir clientes».",
+                "¿Sigo? Si querés elegir algunos, cancelá y tildalos en la lista.",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton(menu_label("✅", f"Sí, consultar {previa['candidatos']}"), callback_data=f"{self.callback_prefix}:cc:{state.nonce}")],
-                    [InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
+                    [InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
             return True
         self.states.pop(key, None)
         return await self._encolar(adapter, msg.chat_id, state, period, msg.reply_text)
@@ -497,7 +499,7 @@ class ComarbDeduccionesFlow:
         fuera = resumen_no_incluidos(self._no_incluidos(answer.get("no_incluidos") or [])) if state.modo == "lote" else ""
         status = await send(f"{self.title} · {who} · {period}\n{self.espera}{extra}"
                             + (f"\n\n{fuera}" if fuera else ""),
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"{self.callback_prefix}:stop:{jid}")]]))
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:stop:{jid}")]]))
         self.watchers[jid] = asyncio.create_task(self._watch(status, actor, jid, f"{self.title} · {who} · {period}", extra))
         return True
 
@@ -527,8 +529,11 @@ class ComarbDeduccionesFlow:
     def _no_incluidos(self, filas):
         return filas
 
+    cartera_en_selector = True
+
     def _lote_titulo(self) -> str:
-        return f"{self.title} · Elegir clientes"
+        # #199: el selector es el primer paso de la función, para uno, varios o toda la cartera.
+        return f"{self.organismo} › {self.title.split(' ', 1)[-1] if not self.title[:1].isalnum() else self.title}\nPaso 1 · Contribuyentes"
 
     async def _abrir_lote(self, adapter, query, chat_id, key, user_id, nonce):
         actor = FiscalScope._telegram_id(user_id)
@@ -545,7 +550,7 @@ class ComarbDeduccionesFlow:
             return True
         state = State(user_id, nonce, "lote", "lote", lote=lote)
         self.states[key] = state
-        await adapter._bot.send_message(chat_id=chat_id, text=lote.texto(self._lote_titulo()), reply_markup=lote.teclado(self.callback_prefix))
+        await adapter._bot.send_message(chat_id=chat_id, text=lote.texto(self._lote_titulo()), reply_markup=lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector))
         return True
 
     async def _lote_toque(self, adapter, query, chat_id, state, parts):
@@ -566,12 +571,12 @@ class ComarbDeduccionesFlow:
             nombres = ", ".join(i["nombre"] for i in state.lote.elegidos[:5]) + (" y otros" if len(state.lote.elegidos) > 5 else "")
             await adapter._bot.send_message(chat_id=chat_id,
                 text=f"{len(state.lote.elegidos)} clientes tildados: {nombres}.\n" + SPECS[self.callback_prefix].prompt,
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
             return True
         aviso = state.lote.accion(ACCIONES[parts[1]], parts[3] if len(parts) > 3 else None)
         await query.answer(aviso or "")
         try:
-            await query.edit_message_text(state.lote.texto(self._lote_titulo()), reply_markup=state.lote.teclado(self.callback_prefix))
+            await query.edit_message_text(state.lote.texto(self._lote_titulo()), reply_markup=state.lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector))
         except Exception:
             pass
         return True

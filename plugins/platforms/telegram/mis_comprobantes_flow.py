@@ -43,7 +43,7 @@ GENERALES = {'ingreso': 'Ingresando a ARCA…', 'servicio': 'Abriendo Mis Compro
 
 def sentido_keyboard(nonce):
     rows = [[InlineKeyboardButton(nombre, callback_data=f'pi:mcs:{nonce}:{clave}')] for clave, (nombre, _) in SENTIDOS.items()]
-    rows.append([InlineKeyboardButton(menu_label('❌', 'Cancelar'), callback_data=f'pi:cancel:{nonce}')])
+    rows.append([InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f'pi:cancel:{nonce}')])
     return InlineKeyboardMarkup(rows)
 
 

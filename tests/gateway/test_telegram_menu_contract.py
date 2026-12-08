@@ -96,9 +96,12 @@ def test_operational_submenus_stack_actions_and_share_only_navigation(monkeypatc
         "arca",
         "agip",
         "arba",
+        "comarb",
         "arca_consultar",
+        "arca_libros",
         "arca_preparar",
-        "agip_consultar",
+        "comarb_presentadas",
+        "panel_f8010",
         "bancos",
         "herramientas",
         "ayuda",
@@ -170,19 +173,18 @@ def test_arca_query_alignment_preserves_actions_labels_and_navigation(monkeypatc
     _as_dict_markup(monkeypatch, module)
     rows = _rows(TelegramAdapter._menu_panel_keyboard("arca_consultar"))
     actions = [
+        # #199: orden y nombres del documento de la contadora (07/12/2026), los mismos que en el panel.
         ("ve:start", "📅", "Vencimientos"),
-        ("pi:descargar", "📥", "CSV de períodos presentados"),
-        ("pi:lote", "📚", "Lote de Libros IVA"),
-        ("pi:ddjj", "🧾", "DDJJ de IVA a Excel"),
-        ("pi:f931", "🧾", "F.931 · Cargas sociales"),
-        ("ci:start", "🪪", "Constancias"),
-        ("fq:ccma", "📊", "CCMA Obligaciones y pagos"),
-        ("fq:sct", "📋", "SCT Estado de cumplimiento"),
-        ("pi:mr", "🧮", "Mis Retenciones"),
-        ("pi:mc", "📑", "Mis Comprobantes"),
-        ("pa:uno", "🪪", "Padrón ACT/Dom"),
-        ("pa:externo", "📤", "Padrón desde Excel"),
+        ("ci:start", "🪪", "Constancias de inscripción"),
+        ("pa:externo", "📇", "Padrón: Actividad y domicilio"),
         ("apo:uno", "🔎", "Proveedores apócrifos"),
+        ("pi:mr", "🧮", "Mis Retenciones"),
+        ("fq:sct", "📋", "SCT Estado de cumplimiento"),
+        ("fq:ccma", "📊", "CCMA Obligaciones y pagos"),
+        ("pi:mc", "📑", "Mis Comprobantes"),
+        ("om:arca_libros", "📚", "Libros IVA"),
+        ("pi:ddjj", "🧾", "DDJJ IVA a Excel"),
+        ("pi:f931", "🧾", "DDJJ F.931 a Excel"),
     ]
     assert [len(row) for row in rows] == [1] * len(actions) + [2]
     for row, (callback, icon, text) in zip(rows[:-1], actions):
@@ -191,7 +193,7 @@ def test_arca_query_alignment_preserves_actions_labels_and_navigation(monkeypatc
         assert button["text"].rstrip(HAIR_SPACE + BRAILLE_PATTERN_BLANK) == menu_label(icon, text)
         assert button["text"] == aligned_menu_label("arca_consultar", icon, text)
     assert rows[-1] == [
-        {"text": "‹  ARCA", "callback_data": "om:arca"},
+        {"text": "‹  Volver", "callback_data": "om:arca"},
         {"text": "✕  Cerrar", "callback_data": "om:close"},
     ]
     _assert_safe_callbacks(rows)
@@ -214,7 +216,7 @@ def test_fiscal_selection_uses_shared_cancel_contract_without_padding(monkeypatc
     visible_cuit = flow.catalog._visible_cuit(candidates[0]["cuit"])
     assert rows[0][0]["text"] == menu_label("👤", f"Empresa — {visible_cuit}")
     assert rows[0][0]["callback_data"] == "fq:select:synthetic:7"
-    assert rows[-1] == [{"text": menu_label("❌", "Cancelar"), "callback_data": "fq:cancel:synthetic"}]
+    assert rows[-1] == [{"text": menu_label("✕", "Cancelar"), "callback_data": "fq:cancel:synthetic"}]
     assert rows[-1:] == _rows(flow._cancel_keyboard(state))
     assert not any(ch in button["text"] for row in rows for button in row for ch in (HAIR_SPACE, BRAILLE_PATTERN_BLANK))
     _assert_contract_labels(rows)
@@ -256,13 +258,13 @@ def test_business_flow_keyboards_follow_icons_spacing_and_rows(monkeypatch):
 
     assert [row[0]["text"] for row in keyboards[0]] == [
         "✅  Acepto y continuar",
-        "❌  Cancelar" + BRAILLE_PATTERN_BLANK * 7,
+        "✕  Cancelar" + BRAILLE_PATTERN_BLANK * 7,
     ]
     assert [row[0]["text"] for row in keyboards[1]] == [
         "✅  Confirmar actualización",
-        "❌  Cancelar" + HAIR_SPACE + BRAILLE_PATTERN_BLANK * 10,
+        "✕  Cancelar" + HAIR_SPACE + BRAILLE_PATTERN_BLANK * 10,
     ]
     assert keyboards[3][0][0]["text"] == "✅  Procesar lote"
-    assert keyboards[3][1][0]["text"] == "❌  Cancelar" + BRAILLE_PATTERN_BLANK * 3
+    assert keyboards[3][1][0]["text"] == "✕  Cancelar" + BRAILLE_PATTERN_BLANK * 3
     assert keyboards[5][0][0]["text"].startswith("👤  Empresa — ")
     assert keyboards[7][0][0]["text"].startswith("👤  Empresa — ")

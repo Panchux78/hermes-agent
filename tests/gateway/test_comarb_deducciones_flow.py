@@ -24,17 +24,14 @@ def _menu(monkeypatch, page):
 
 
 def test_comarb_navigation_matches_approved_mockup(monkeypatch):
+    # #199: COMARB muestra directo sus funciones; uno, varios o la cartera se eligen en el selector.
     title, rows = _menu(monkeypatch, "comarb")
-    assert title.startswith("🤝 COMARB")
-    assert rows[0] == [{"text": "🔎  Consultar", "callback_data": "om:comarb_consultar"}]
-    assert rows[-1][0]["callback_data"] == "om:organismos"
-    _, rows = _menu(monkeypatch, "comarb_consultar")
-    assert rows[0] == [{"text": "📑  Deducciones de IIBB", "callback_data": "om:comarb_deducciones"}]
-    title, rows = _menu(monkeypatch, "comarb_deducciones")
-    assert "Sólo lectura" in title
-    # #191: entre «Un cliente» y «Cartera», elegir de una lista.
-    assert [r[0]["callback_data"] for r in rows[:3]] == ["cd:uno", "cd:lote", "cd:cartera"]
-    assert rows[-1][0]["callback_data"] == "om:comarb_consultar"
+    assert title.startswith("Organismos fiscales › COMARB") and "Sólo consulta" in title
+    assert rows[0] == [{"text": "📑  Deducciones de IIBB", "callback_data": "cd:lote"}]
+    assert rows[-1][0] == {"text": "‹  Volver", "callback_data": "om:organismos"}
+    # Botón de un mensaje anterior: lleva al mismo nivel.
+    assert _menu(monkeypatch, "comarb_consultar") == (title, rows)
+    assert ComarbDeduccionesFlow.back_page == "om:comarb"
 
 
 class FakeFlow(ComarbDeduccionesFlow):

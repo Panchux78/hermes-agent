@@ -214,14 +214,14 @@ class VencimientosFlow:
 
     @staticmethod
     def _cancel(nonce: str) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"ve:cancel:{nonce}")]])
+        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"ve:cancel:{nonce}")]])
 
     @staticmethod
     def _formats(nonce: str) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([
             [InlineKeyboardButton(aligned_menu_label("vencimientos_formato", "📊", "Excel"), callback_data=f"ve:format:{nonce}:xlsx")],
             [InlineKeyboardButton(aligned_menu_label("vencimientos_formato", "📅", "ICS para Google Calendar"), callback_data=f"ve:format:{nonce}:ics")],
-            [InlineKeyboardButton(menu_label("❌", "Cancelar"), callback_data=f"ve:cancel:{nonce}")],
+            [InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"ve:cancel:{nonce}")],
         ])
 
     @staticmethod
@@ -229,7 +229,7 @@ class VencimientosFlow:
         return ContributorOffer.from_rows(candidates).keyboard(
             callback_prefix="ve",
             nonce=nonce,
-            cancel_text=menu_label("❌", "Cancelar"),
+            cancel_text=menu_label("✕", "Cancelar"),
             button_factory=InlineKeyboardButton,
             markup_factory=InlineKeyboardMarkup,
         )

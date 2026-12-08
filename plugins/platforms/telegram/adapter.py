@@ -22,7 +22,8 @@ from weakref import WeakValueDictionary
 from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set
 from hermes_cli import setup_platforms
 
-from plugins.platforms.telegram.menu_buttons import ARCA_CONSULTAS, aligned_menu_label, menu_label
+from plugins.platforms.telegram.menu_buttons import (ARCA_CONSULTAS, MENU_ALIAS, MENU_DIRECTO, MENU_PAGINAS, PANEL_RUTAS,
+                                                   aligned_menu_label, menu_label, panel_url)
 from plugins.platforms.telegram.contabot_access import telegram_user_enabled
 
 logger = logging.getLogger(__name__)
@@ -896,6 +897,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     @staticmethod
     def _menu_panel_title(page: str = "main") -> str:
+        # #199: cada nivel dice dónde estás, con el mismo camino que el menú del panel.
+        page = MENU_ALIAS.get(page, page)
         titles = {
             "main": (
                 "Hola, soy ContaBot, tu asistente de IA contable.\n"
@@ -905,55 +908,38 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 "Organismos fiscales\n\n"
                 "Elegí el organismo con el que necesitás operar."
             ),
-            "arca": "ARCA\n\nElegí qué necesitás hacer.",
-            "agip": "AGIP\n\nElegí qué necesitás hacer.",
-            "arba": "ARBA\n\nElegí qué necesitás hacer.",
-            "comarb": "🤝 COMARB\n\nConvenio Multilateral: SIFERE Web.",
-            "comarb_consultar": "🔎 COMARB · Consultar",
-            "comarb_presentadas": (
-                "🧾 DDJJ presentadas · SIFERE\n\n"
-                "Consulta por período o por lote. Un único Excel con una hoja MM-AAAA "
-                "por período, con jurisdicciones y Total País. Sólo lectura: "
-                "no se presenta, rectifica, genera VEP ni paga."
+            "arca": "Organismos fiscales › ARCA\n\nElegí qué necesitás hacer.",
+            "arca_consultar": "ARCA › Consultar\nSólo consulta: no cambia nada en ARCA.",
+            "arca_libros": (
+                "ARCA › Consultar › Libros IVA\nPaso 1 · Formato\n\n"
+                "Excel por contribuyente: uno o varios contribuyentes, un mes o un rango.\n"
+                "CSV original de ARCA: un contribuyente y un mes.\n\n"
+                "Sólo períodos presentados."
             ),
-            "comarb_deducciones": (
-                "📑 Deducciones de IIBB\n\n"
-                "Deducciones de SIFERE y organismos provinciales, según el régimen del período. "
-                "Recibís un Excel por contribuyente y, cuando los comprobantes traen los datos necesarios, "
-                "los archivos para importar en SIFERE. Si falta un dato, se informa. "
-                "Sólo lectura: no se modifica nada ante los organismos."
-            ),
-            "arca_consultar": "ARCA · Consultar",
-            "arca_preparar": "ARCA · Preparar",
-            "arca_preparar_nuevo": (
-                "🧾 Preparar período nuevo\n\n"
-                "Prepara el período en Portal IVA de ARCA para uno o varios clientes y te manda los libros."
-            ),
+            "arca_preparar": "ARCA › Preparar",
             "arca_presentar": (
-                "ARCA · Presentar\n\n"
-                "Todavía no hay presentaciones habilitadas en ContaBot."
+                "Organismos fiscales › ARCA\n\n"
+                "ContaBot todavía no presenta declaraciones juradas. Hoy podés consultar y preparar.\n\n"
+                "Las DDJJ ya presentadas se bajan en Consultar › DDJJ IVA a Excel y DDJJ F.931 a Excel."
             ),
-            "agip_consultar": "AGIP · Consultar",
-            "agip_retenciones": "AGIP · Retenciones y Percepciones\n\nConsulta mensual de Gestión AR con Clave Ciudad, sin ingresar a ARCA. Los originales y el Excel quedan en Documentos.",
-            "agip_preparar": (
-                "AGIP · Preparar\n\n"
-                "Todavía no hay funciones de preparación habilitadas en ContaBot."
+            "agip": "Organismos fiscales › AGIP\nSólo consulta: no cambia nada en AGIP.",
+            "comarb": "Organismos fiscales › COMARB\nConvenio Multilateral: SIFERE Web. Sólo consulta.",
+            "comarb_presentadas": (
+                "COMARB › DDJJ presentadas\nPaso 1 · Período\n\n"
+                "Un único Excel con una hoja MM-AAAA por período, con jurisdicciones y Total País. "
+                "Sólo lectura: no se presenta, rectifica, genera VEP ni paga."
             ),
-            "agip_presentar": (
-                "AGIP · Presentar\n\n"
-                "Todavía no hay presentaciones habilitadas en ContaBot."
+            "panel_f8010": (
+                "ARCA › Preparar › F.8010 · Controladores fiscales\n\n"
+                "Esta función se usa en el panel: ahí subís los ZIP de la cinta testigo, leés el resultado y lo descargás."
             ),
-            "arba_consultar": (
-                "ARBA · Consultar\n\n"
-                "Todavía no hay consultas ARBA habilitadas en ContaBot."
+            "panel_despachos": (
+                "ARCA › Preparar › Despachos de importación\n\n"
+                "Esta función se usa en el panel: ahí cargás cada despacho en PDF y descargás los archivos para Portal IVA."
             ),
-            "arba_preparar": (
-                "ARBA · Preparar\n\n"
-                "Todavía no hay funciones de preparación ARBA habilitadas en ContaBot."
-            ),
-            "arba_presentar": (
-                "ARBA · Presentar\n\n"
-                "Todavía no hay presentaciones ARBA habilitadas en ContaBot."
+            "panel_comarb": (
+                "COMARB › Padrón y coeficientes\n\n"
+                "Esta función se usa en el panel: ahí se leen el padrón y los coeficientes para la ficha."
             ),
             "bancos": (
                 "Bancos\n\n"
@@ -964,9 +950,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 "Herramientas\n\n"
                 "Protegé o desbloqueá archivos PDF. Estas opciones no generan Excel."
             ),
-            "ayuda": "¿Con qué necesitás ayuda?",
+            "ayuda": "Ayuda\n\n¿Con qué necesitás ayuda?",
             "administracion": "Administración — acceso restringido",
         }
+        if page in PANEL_RUTAS:
+            return titles[page] + (
+                "\n\nSi tu sesión del panel venció, te pide ingresar y después te lleva a esta pantalla. "
+                "Abrir el enlace no cambia nada ante ningún organismo." if panel_url(page) else
+                "\n\nEntrá al panel y buscala en el menú con ese mismo nombre.")
         if page in {"que_hace", "consulta"}:
             from plugins.platforms.telegram.contabot_compartido import cargar
             try:
@@ -978,198 +969,26 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     @staticmethod
     def _menu_panel_keyboard(page: str = "main", *, show_administration: bool = False):
-        """Return one page of the operational-menu mockup."""
-        back_label = menu_label("‹", "Menú")
-        back_page = "main"
-
+        """Un nivel del menú (#199). Debajo del principal, la última fila es siempre «‹ Volver» y «✕ Cerrar»."""
         from plugins.platforms.telegram.provinciales_iibb import PAGINAS, teclado_pagina
+        page = MENU_ALIAS.get(page, page)
         if page in PAGINAS:
             rows, back_label, back_page = teclado_pagina(page,InlineKeyboardButton)
-        elif page == "organismos":
-            rows = [
-                [InlineKeyboardButton(aligned_menu_label(page, "🏛️", "ARCA"), callback_data="om:arca")],
-                [InlineKeyboardButton(aligned_menu_label(page, "💵", "AGIP"), callback_data="om:agip")],
-                [InlineKeyboardButton(aligned_menu_label(page, "🪙", "ARBA"), callback_data="om:arba")],
-                [InlineKeyboardButton(aligned_menu_label(page, "🌿", "Tucumán"), callback_data="om:tucuman")],
-                [InlineKeyboardButton(aligned_menu_label(page, "🌾", "Santa Fe"), callback_data="om:santafe")],
-                [InlineKeyboardButton(aligned_menu_label(page, "🏔️", "Córdoba"), callback_data="om:cordoba")],
-                [InlineKeyboardButton(aligned_menu_label(page, "🤝", "COMARB"), callback_data="om:comarb")],
-            ]
-        elif page == "comarb":
-            rows = [[InlineKeyboardButton(menu_label("🔎", "Consultar"), callback_data="om:comarb_consultar")]]
-            back_label = menu_label("‹", "Organismos")
-            back_page = "organismos"
-        elif page == "comarb_consultar":
-            rows = [
-                [InlineKeyboardButton(menu_label("📑", "Deducciones de IIBB"), callback_data="om:comarb_deducciones")],
-                [InlineKeyboardButton(menu_label("🧾", "DDJJ presentadas"), callback_data="om:comarb_presentadas")],
-                [InlineKeyboardButton(menu_label("📄", "Actividades para SIFERE"), callback_data="sa:uno")],
-            ]
-            back_label = menu_label("‹", "COMARB")
-            back_page = "comarb"
-        elif page == "comarb_presentadas":
-            rows = [
-                [InlineKeyboardButton(menu_label("📅", "Consulta por período"), callback_data="dj:periodo")],
-                [InlineKeyboardButton(menu_label("📦", "Consulta por lote"), callback_data="dj:lote")],
-            ]
-            back_label = menu_label("‹", "Consultar")
-            back_page = "comarb_consultar"
-        elif page == "comarb_deducciones":
-            rows = [
-                [InlineKeyboardButton(menu_label("👤", "Un cliente"), callback_data="cd:uno")],
-                [InlineKeyboardButton(menu_label("☑", "Elegir clientes"), callback_data="cd:lote")],
-                [InlineKeyboardButton(menu_label("📋", "Cartera de IIBB"), callback_data="cd:cartera")],
-            ]
-            back_label = menu_label("‹", "Consultar")
-            back_page = "comarb_consultar"
-        elif page in {"arca", "agip", "arba"}:
-            rows = [
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label(page, "🔎", "Consultar"), callback_data=f"om:{page}_consultar"
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label(page, "🧾", "Preparar"), callback_data=f"om:{page}_preparar"
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label(page, "📤", "Presentar"), callback_data=f"om:{page}_presentar"
-                    )
-                ],
-            ]
-            back_label = menu_label("‹", "Organismos")
-            back_page = "organismos"
-        elif page == "arca_consultar":
-            rows = [[InlineKeyboardButton(aligned_menu_label(page, icon, label), callback_data=callback)]
-                    for icon, label, callback in ARCA_CONSULTAS]
-            back_label = menu_label("‹", "ARCA")
-            back_page = "arca"
-        elif page == "arca_preparar":
-            rows = [
-                [InlineKeyboardButton(aligned_menu_label(page,"🧾", "Preparar período nuevo"), callback_data="om:arca_preparar_nuevo")],
-                [InlineKeyboardButton(aligned_menu_label(page,"📄", "Facturación electrónica"), callback_data="fe:start")],
-            ]
-            back_label = menu_label("‹", "ARCA")
-            back_page = "arca"
-        elif page == "arca_preparar_nuevo":
-            # #191: un cliente (el flujo de siempre) o varios tildados de una lista.
-            rows = [
-                [InlineKeyboardButton(menu_label("👤", "Un cliente"), callback_data="pi:generar")],
-                [InlineKeyboardButton(menu_label("☑", "Elegir clientes"), callback_data="pp:lote")],
-            ]
-            back_label = menu_label("‹", "Preparar")
-            back_page = "arca_preparar"
-        elif page == "agip_consultar":
-            rows = [
-                [InlineKeyboardButton(menu_label("🧾", "DDJJ de IIBB"), callback_data="ad:start")],
-                [InlineKeyboardButton(menu_label("📑", "Retenciones y Percepciones"), callback_data="om:agip_retenciones")],
-            ]
-            back_label = menu_label("‹", "AGIP")
-            back_page = "agip"
-        elif page == "agip_retenciones":
-            rows = [
-                [InlineKeyboardButton(menu_label("👤", "Un cliente"), callback_data="ar:uno")],
-                [InlineKeyboardButton(menu_label("☑", "Elegir clientes"), callback_data="ar:lote")],
-                [InlineKeyboardButton(menu_label("📋", "Cartera de IIBB"), callback_data="ar:cartera")],
-            ]
-            back_label = menu_label("‹", "Volver")
-            back_page = "agip_consultar"
-        elif page in {
-            "arca_presentar",
-            "agip_preparar",
-            "agip_presentar",
-            "arba_consultar",
-            "arba_preparar",
-            "arba_presentar",
-        }:
-            rows = []
-            authority = page.split("_", 1)[0]
-            back_label = menu_label("‹", authority.upper())
-            back_page = authority
-        elif page == "bancos":
-            rows = [
-                [InlineKeyboardButton(aligned_menu_label(page, "🏦", "Resumen bancario → Excel"), callback_data="px:start")],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label(page, "📦", "Lote de resúmenes bancarios → Excel"),
-                        callback_data="bx:start",
-                    )
-                ],
-                [InlineKeyboardButton(aligned_menu_label(page, "💳", "Procesar liquidaciones de tarjetas"), callback_data="tj:start")],
-                [InlineKeyboardButton(aligned_menu_label(page, "🔀", "Cruce con Libros IVA"), callback_data="cx:start")],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label(page, "📦", "Cruce de varios meses con Libros IVA"),
-                        callback_data="cx:meses",
-                    )
-                ],
-                [InlineKeyboardButton(aligned_menu_label(page, "⚖️", "Conciliación con el mayor"), callback_data="cm:start")],
-            ]
-
-        elif page == "herramientas":
-            rows = [
-                [
-                    InlineKeyboardButton(aligned_menu_label(page, "🔒", "Proteger PDF"), callback_data="ps:protect:start"),
-                ],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label(page, "🔓", "Desbloquear PDF"), callback_data="ps:unlock:start"
-                    ),
-                ],
-            ]
-        elif page == "ayuda":
-            rows = [
-                [InlineKeyboardButton(aligned_menu_label(page, "ℹ️", "Qué hace ContaBot"), callback_data="om:que_hace")],
-                [InlineKeyboardButton(aligned_menu_label(page, "💬", "Hacer una consulta"), callback_data="om:consulta")],
-            ]
-        elif page in {"que_hace", "consulta"}:
-            rows = []
-        elif page == "administracion":
-            rows = [
-                [InlineKeyboardButton(aligned_menu_label(page, "🧭", "Actualizar mapa de impuestos"), callback_data="oa:arca:start")],
-                [InlineKeyboardButton(aligned_menu_label(page, "🏦", "Actualizar bancos BCRA"), callback_data="oa:bcra:start")],
-            ]
         else:
-            rows = [
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label("main", "🏛️", "Organismos fiscales"),
-                        callback_data="om:organismos",
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label("main", "🏦", "Bancos"),
-                        callback_data="om:bancos",
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label("main", "🧰", "Herramientas"),
-                        callback_data="om:herramientas",
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        aligned_menu_label("main", "ℹ️", "Ayuda"),
-                        callback_data="om:ayuda",
-                    ),
-                ],
-            ]
-            if show_administration:
-                rows.append(
-                    [
-                        InlineKeyboardButton(
-                            aligned_menu_label("main", "⚙️", "Administración"),
-                            callback_data="om:administracion",
-                        )
-                    ]
-                )
-            return InlineKeyboardMarkup(rows)
-
+            if page not in MENU_PAGINAS:
+                page = "main"
+            back_page, botones = MENU_PAGINAS[page]
+            back_label = menu_label("‹", "Volver")
+            rows = [[InlineKeyboardButton(aligned_menu_label(page, icon, label), callback_data=callback)]
+                    for icon, label, callback in botones]
+            if page == "main":
+                if show_administration:
+                    rows.append([InlineKeyboardButton(aligned_menu_label("main", "⚙️", "Administración"), callback_data="om:administracion")])
+                rows.append([InlineKeyboardButton(aligned_menu_label("main", "ℹ️", "Ayuda"), callback_data="om:ayuda")])
+                return InlineKeyboardMarkup(rows)
+            destino = panel_url(page)
+            if destino:
+                rows.append([InlineKeyboardButton(menu_label("🔗", "Abrir en el panel"), url=destino)])
         rows.append([
             InlineKeyboardButton(back_label, callback_data=f"om:{back_page}"),
             InlineKeyboardButton(menu_label("✕", "Cerrar"), callback_data="om:close"),
@@ -1226,33 +1045,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             await query.edit_message_reply_markup(reply_markup=None)
             return
         from plugins.platforms.telegram.provinciales_iibb import PAGINAS
-        if page not in PAGINAS | {
+        page = MENU_ALIAS.get(page, page)
+        if page not in PAGINAS | set(MENU_PAGINAS) | {
             "main",
-            "organismos",
-            "arca",
-            "agip",
-            "arba",
-            "comarb",
-            "comarb_consultar",
-            "comarb_presentadas",
-            "comarb_deducciones",
-            "arca_consultar",
-            "arca_preparar",
-            "arca_preparar_nuevo",
-            "arca_presentar",
-            "agip_consultar",
-            "agip_retenciones",
-            "agip_preparar",
-            "agip_presentar",
-            "arba_consultar",
-            "arba_preparar",
-            "arba_presentar",
-            "bancos",
-            "herramientas",
-            "ayuda",
-            "que_hace",
-            "consulta",
-            "administracion",
         }:
             await query.answer()
             return
@@ -5090,6 +4885,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         query = BestEffortCallbackQuery(query)
         self._accept_update()
         data = query.data or ""
+        data = MENU_DIRECTO.get(data, data)  # #199
         cb = self._callback_ctx(query)
         facturacion = getattr(self, '_facturacion_flow', None)
         if data.startswith('fe:'):

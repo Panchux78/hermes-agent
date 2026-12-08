@@ -333,7 +333,7 @@ class AdminMaintenanceFlow:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
         return InlineKeyboardMarkup([[
-            InlineKeyboardButton(menu_label("❌", "Cancelar actualización"), callback_data="oa:cancelrun")
+            InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data="oa:cancelrun")
         ]])
 
     @staticmethod
@@ -342,5 +342,5 @@ class AdminMaintenanceFlow:
 
         return InlineKeyboardMarkup([
             [InlineKeyboardButton(menu_label("✅", "Confirmar actualización"), callback_data=f"oa:{kind}:confirm:{nonce}")],
-            [InlineKeyboardButton(aligned_menu_label("admin_confirmacion", "❌", "Cancelar"), callback_data=f"oa:{kind}:cancel:{nonce}")],
+            [InlineKeyboardButton(aligned_menu_label("admin_confirmacion", "✕", "Cancelar"), callback_data=f"oa:{kind}:cancel:{nonce}")],
         ])

@@ -11,7 +11,7 @@ class AgipDeduccionesFlow(ComarbDeduccionesFlow):
     rechazos = {**{key:text.replace('COMARB','AGIP') for key,text in RECHAZOS.items()},
         'clave_sin_verificar':'No hay una Clave Ciudad cargada, propia o del representante autorizado, o la última vez fue rechazada. '+como_cargar('AGIP')+' miBA todavía no está soportado. No se inició ningún ingreso.',
         'regimen_no_verificado':'No se pudo verificar que corresponda AGIP en ese período. Revisá el régimen y las jurisdicciones en la ficha fiscal. No se inició ningún ingreso.'}
-    back_page = 'om:agip_consultar'
+    back_page = 'om:agip'
     cartera_text = ('Cartera de IIBB: clientes visibles con Clave Ciudad utilizable, propia o del representante, '
         'locales mensuales de CABA o Convenio con CABA en el mes solicitado. Sólo consulta AGIP; '
         'no ingresa a ARCA. Recibís un Excel por contribuyente y, en Convenio, los archivos para SIFERE verificados. '

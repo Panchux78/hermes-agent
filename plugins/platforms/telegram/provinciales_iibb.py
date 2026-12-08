@@ -14,21 +14,14 @@ PAGINAS={c+s for c in PROVINCIAS for s in ('','_consultar','_retenciones','_prep
 
 def titulo_pagina(page):
     code,_,section=page.partition('_')
-    name=PROVINCIAS[code][0]
-    labels={'':'','consultar':' · Consultar','retenciones':' · Retenciones y Percepciones',
-            'preparar':' · Preparar\n\nTodavía no hay funciones de preparación habilitadas en ContaBot.',
-            'presentar':' · Presentar\n\nTodavía no hay presentaciones habilitadas en ContaBot.'}
-    return name+labels[section]
+    return PROVINCIAS[code][0]
 
 
 def teclado_pagina(page,button_factory):
+    # #199: la provincia tiene una sola función; tocarla la abre directo (MENU_DIRECTO). Esta página
+    # queda para leer el árbol: organismo › función, sin etapas ni modos como entradas.
     code,_,section=page.partition('_'); name,_,prefix=PROVINCIAS[code]
-    def button(icon,label,callback):return [button_factory(aligned_menu_label(code,icon,label),callback_data=callback)]
-    if not section:
-        return [button('🔎','Consultar','om:'+code+'_consultar'),button('🧾','Preparar','om:'+code+'_preparar'),button('📤','Presentar','om:'+code+'_presentar')],menu_label('‹','Organismos'),'organismos'
-    if section=='consultar':return [button('📑','Retenciones y Percepciones','om:'+code+'_retenciones')],menu_label('‹',name),code
-    if section=='retenciones':return [button('👤','Un cliente',prefix+':uno'),button('☑','Elegir clientes',prefix+':lote'),button('📋','Cartera de IIBB',prefix+':cartera')],menu_label('‹','Volver'),code+'_consultar'
-    return [],menu_label('‹',name),code
+    return [[button_factory(aligned_menu_label(code,'📑','Retenciones y Percepciones'),callback_data=prefix+':lote')]],menu_label('‹','Volver'),'organismos'
 
 
 def organismo_prefijo(prefix):
@@ -41,7 +34,7 @@ class ProvincialDeduccionesFlow(ComarbDeduccionesFlow):
         name,_,prefix=PROVINCIAS[codigo]
         self.callback_prefix=prefix;self.organismo=name
         self.title='📑 Retenciones y Percepciones'
-        self.back_page='om:'+codigo+'_consultar'
+        self.back_page='om:organismos'
         self.rechazos={**RECHAZOS,
             'clave_sin_verificar': ('No hay una CIT ARBA cargada, propia o del apoderado autorizado, o la última vez fue rechazada.' if codigo=='arba' else 'Necesitás Telegram vinculado y una clave ARCA cargada, propia o del representante autorizado (si fue rechazada, corregila).')+' '+como_cargar('ARBA' if codigo=='arba' else 'ARCA')+' No se inició ningún ingreso.',
             'regimen_no_verificado':'No se pudo verificar que corresponda '+name+' en ese período. Revisá el régimen y las jurisdicciones de la ficha fiscal. No se inició ningún ingreso.'}

@@ -162,7 +162,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
     async def _pedir_excel(self,adapter,chat_id,state):
         await adapter._bot.send_message(chat_id=chat_id,
             text='Adjuntá un Excel .xlsx con una columna llamada CUIT o CUIL, con o sin guiones. Hasta 20 MB.\nSe conserva el orden y recibís domicilio, actividades, condición frente al IVA y observaciones.',
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌','Cancelar'),callback_data=f'pa:cancel:{state.nonce}')]]))
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'pa:cancel:{state.nonce}')]]))
 
     def _enviar_externo(self,ticket,nombre,data):
         from urllib.parse import urlparse
@@ -210,10 +210,10 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
         return True
 
     @staticmethod
-    def _cancel(jid):return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌','Cancelar'),callback_data=f'pa:stop:{jid}')]])
+    def _cancel(jid):return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'pa:stop:{jid}')]])
 
     @staticmethod
-    def _cancel_externo(jid):return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('❌','Cancelar'),callback_data=f'pa:stopx:{jid}')]])
+    def _cancel_externo(jid):return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'pa:stopx:{jid}')]])
 
     async def _watch_padron(self,message,actor,jid,head,externo=False):
         last='';deadline=time.monotonic()+1800

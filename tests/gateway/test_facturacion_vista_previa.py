@@ -73,7 +73,10 @@ async def _emitir(monkeypatch):
     msg=SimpleNamespace(message_id=31)
     action='fe:emit:77:nonce_ficticio'
     query=SimpleNamespace(from_user=actor,message=msg,answer=AsyncMock(),data=action)
-    bot.confirmaciones[('42','42')]=(77,'nonce_ficticio',monotonic()+60,[4,7],31)
+    # #199: la emisión exige la casilla marcada; acá ya lo está (el camino sin marcar está en test_telegram_menu_199).
+    aut={'version':'2026-12-07','huella':'ef'*32,'casilla':'Declaro y autorizo.','cartel_titulo':'EMISIÓN NO AUTORIZADA',
+         'cartel_cuerpo':'No es posible emitir.','marcada':True,'detalle':'Revisá antes de emitir:'}
+    bot.confirmaciones[('42','42')]=(77,'nonce_ficticio',monotonic()+60,[4,7],31,aut)
     await bot.callback(query,action,{'chat_id':'42','chat_type':'private'})
     await bot.callback(query,action,{'chat_id':'99','chat_type':'group'})
     assert not calls
@@ -84,5 +87,6 @@ async def _emitir(monkeypatch):
     await callback(update,None)
     await bot.jobs[('42','42')][1]
     await callback(update,None)
-    assert calls==[((42,77,'emitir',{'confirmo':True,'filas':[4,7]}),
+    assert calls==[((42,77,'emitir',{'confirmo':True,'filas':[4,7],
+                                     'autorizacion':{'acepta':True,'texto_version':'2026-12-07','huella':'ef'*32}}),
                     {'origin':('telegram','','update:101/mensaje:31','42')})]

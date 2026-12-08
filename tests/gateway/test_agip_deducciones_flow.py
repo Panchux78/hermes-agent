@@ -12,12 +12,13 @@ def test_menu_agip_mismo_orden_y_un_cliente_cartera_sin_login_nuevo(monkeypatch)
     for module in (adapter_module,flow_module):
         monkeypatch.setattr(module,'InlineKeyboardButton',lambda text,callback_data:SimpleNamespace(text=text,callback_data=callback_data))
         monkeypatch.setattr(module,'InlineKeyboardMarkup',lambda rows:SimpleNamespace(inline_keyboard=rows))
-    rows=TelegramAdapter._menu_panel_keyboard('agip_consultar').inline_keyboard
-    assert [(r[0].text,r[0].callback_data) for r in rows[:2]]==[
-        ('🧾  DDJJ de IIBB','ad:start'),('📑  Retenciones y Percepciones','om:agip_retenciones')]
-    menu=TelegramAdapter._menu_panel_keyboard('agip_retenciones').inline_keyboard
-    # #191: elegir de una lista entre «Un cliente» y «Cartera».
-    assert [r[0].callback_data for r in menu[:3]]==['ar:uno','ar:lote','ar:cartera']
+    # #199: AGIP muestra directo sus funciones; el alcance se elige en el selector de contribuyentes.
+    for page in ('agip','agip_consultar'):
+        rows=TelegramAdapter._menu_panel_keyboard(page).inline_keyboard
+        assert [(r[0].text,r[0].callback_data) for r in rows[:2]]==[
+            ('🧾  DDJJ de IIBB','ad:start'),('📑  Retenciones y Percepciones','ar:lote')]
+    from plugins.platforms.telegram.menu_buttons import MENU_DIRECTO
+    assert MENU_DIRECTO['om:agip_retenciones']=='ar:lote'
     flow=AgipDeduccionesFlow()
     state=State('42','abc','periodo','uno',contributor={'id':7})
     assert flow._pedir_sql(42,state,'08/2026')=="SELECT console.fn_comarb_deducciones_pedir_telegram(42,7,'08/2026','agip_deducciones')::text;"
@@ -25,7 +26,7 @@ def test_menu_agip_mismo_orden_y_un_cliente_cartera_sin_login_nuevo(monkeypatch)
     assert "'agip_deducciones'" in flow._pedir_sql(42,state,'08/2026')
     assert flow._period('2026') is None
     back=flow._back().inline_keyboard
-    assert back[0][0].callback_data=='om:agip_consultar'
+    assert back[0][0].callback_data=='om:agip'
 
 
 def test_callback_ajeno_no_consume_y_permiso_retirado_no_encola():

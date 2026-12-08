@@ -42,7 +42,7 @@ def test_shared_keyboard_disambiguates_homonyms_and_keeps_cancel_last():
         patch.object(module, "InlineKeyboardMarkup", side_effect=lambda rows: SimpleNamespace(inline_keyboard=rows)),
     ):
         keyboard = ContributorOffer.from_rows(ROWS).keyboard(
-            callback_prefix="ve", nonce="nonce", cancel_text="❌  Cancelar"
+            callback_prefix="ve", nonce="nonce", cancel_text="✕  Cancelar"
         )
     assert MULTIPLE_CONTRIBUTORS_TEXT == "Encontré varias coincidencias. Elegí un contribuyente:"
     assert [row[0].callback_data for row in keyboard.inline_keyboard] == [
@@ -80,7 +80,7 @@ def test_all_current_tax_workflows_use_the_same_picker_contract(monkeypatch):
         assert [row[0].text for row in keyboard.inline_keyboard] == [
             "👤  Berenstein Ariel — 20-******-6",
             "👤  Berenstein Jorge — 20-******-3",
-            "❌  Cancelar",
+            "✕  Cancelar",
         ]
         assert [row[0].callback_data for row in keyboard.inline_keyboard] == [
             f"{prefix}:select:nonce:7",

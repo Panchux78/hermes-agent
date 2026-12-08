@@ -4,6 +4,7 @@ import json
 import logging
 import re
 
+from plugins.platforms.telegram.menu_buttons import menu_label
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest
 
@@ -19,7 +20,7 @@ TIPOS = {'ddjj_iva':'DDJJ de IVA','mis_retenciones':'Mis Retenciones',
 
 
 def teclado(pedido, tipo):
-    return InlineKeyboardMarkup([[InlineKeyboardButton('Cancelar consulta', callback_data=f'pi:cola:{tipo}:{pedido}')]])
+    return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'pi:cola:{tipo}:{pedido}')]])
 
 
 def _call(flow, actor, pedido, accion, datos=None, *, tipo='ddjj_iva'):

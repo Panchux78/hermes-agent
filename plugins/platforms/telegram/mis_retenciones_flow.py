@@ -43,13 +43,13 @@ GENERALES = {'ingreso': 'Ingresando a ARCA…', 'servicio': 'Abriendo Mis Retenc
 
 def impuesto_keyboard(nonce):
     rows = [[InlineKeyboardButton(nombre, callback_data=f'pi:mri:{nonce}:{clave}')] for clave, (nombre, _) in IMPUESTOS.items()]
-    rows.append([InlineKeyboardButton(menu_label('❌', 'Cancelar'), callback_data=f'pi:cancel:{nonce}')])
+    rows.append([InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f'pi:cancel:{nonce}')])
     return InlineKeyboardMarkup(rows)
 
 
 def tipo_keyboard(nonce):
     rows = [[InlineKeyboardButton(texto, callback_data=f'pi:mrt:{nonce}:{clave}')] for clave, texto in TIPOS.items()]
-    rows.append([InlineKeyboardButton(menu_label('❌', 'Cancelar'), callback_data=f'pi:cancel:{nonce}')])
+    rows.append([InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f'pi:cancel:{nonce}')])
     return InlineKeyboardMarkup(rows)
 
 
