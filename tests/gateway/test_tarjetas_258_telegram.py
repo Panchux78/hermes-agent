@@ -1,11 +1,15 @@
 """Recepción de PDF de Telegram y encolado común, sin Telegram ni PostgreSQL reales."""
+import asyncio
+from pathlib import Path
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-import asyncio
 
 import pytest
 
-from plugins.platforms.telegram.tarjetas_flow import TarjetasFlow
+# Este flujo se prueba aislado del arranque del adaptador y sus dependencias de medios.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'plugins/platforms/telegram'))
+from tarjetas_flow import TarjetasFlow
 
 
 def test_junta_documentos_reconoce_repetido_y_confirma_una_sola_vez(tmp_path):
