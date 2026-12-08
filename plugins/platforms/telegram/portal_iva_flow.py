@@ -447,7 +447,7 @@ class PortalIvaFlow:
             created_at=time.monotonic(),
         )
         try:
-            await query.answer({"mis-retenciones": "Mis Retenciones", "mis-comprobantes": "Mis Comprobantes", "f931": "F.931 · Cargas sociales"}.get(operation, "Portal IVA"))
+            await query.answer({"mis-retenciones": "Mis Retenciones", "mis-comprobantes": "Mis Comprobantes", "f931": "DDJJ F.931 a Excel"}.get(operation, "Portal IVA"))
         except TimedOut:
             # El acuse del botón no es el inicio fiscal. Mandar la pregunta una sola vez.
             logger.warning("[PORTAL-IVA] callback ack timed out stage=contributor_prompt operation=%s", operation)
@@ -1993,7 +1993,7 @@ class PortalIvaFlow:
                     completion += '\nLibros obtenidos. ' + str(apertura.get('motivo') or 'Revisá la apertura en el borrador de ARCA antes de presentar.')
                 else:
                     # Criterios del 21/11/2026: el motivo concreto (excepciones, ajuste o control) lo da el ejecutor.
-                    completion += '\nLibros obtenidos. Apertura de IVA pendiente: ' + str(apertura.get('motivo') or 'revisá la clasificación en ARCA › Padrón ACT/Dom.')
+                    completion += '\nLibros obtenidos. Apertura de IVA pendiente: ' + str(apertura.get('motivo') or 'revisá la clasificación en ARCA › Preparar › Borrador IVA e IIBB.')
             if result.get('importaciones_bienes_estado') == 'sin_solapa':
                 completion += '\nARCA no ofrece la solapa Impor. de Bienes para esta presentación: no hay importaciones que bajar.'
             await self._edit_progress(state, completion)
