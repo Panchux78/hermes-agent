@@ -8,12 +8,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 def test_menu_presentadas_y_dos_modalidades(monkeypatch):
     from tests.gateway.test_comarb_deducciones_flow import _menu
-    _,menu=_menu(monkeypatch,'comarb_consultar')
-    assert 'om:comarb_presentadas' in [row[0]['callback_data'] for row in menu[:-1]]
+    # #199: COMARB muestra directo sus funciones; «Un mes / Varios meses» es el paso «Período» de la función.
+    for page in ('comarb','comarb_consultar'):
+        _,menu=_menu(monkeypatch,page)
+        assert 'om:comarb_presentadas' in [row[0]['callback_data'] for row in menu[:-1]]
     title,children=_menu(monkeypatch,'comarb_presentadas')
     assert [row[0]['callback_data'] for row in children[:-1]]==['dj:periodo','dj:lote']
-    assert [row[0]['text'].rstrip('\u2800\u200a') for row in children[:-1]]==['📅  Consulta por período','📦  Consulta por lote']
-    assert children[-1][0]['callback_data']=='om:comarb_consultar'
+    assert [row[0]['text'].rstrip('\u2800\u200a') for row in children[:-1]]==['📅  Un mes','📦  Varios meses']
+    assert title.startswith('COMARB › DDJJ presentadas\nPaso 1 · Período')
+    assert children[-1][0]['callback_data']=='om:comarb'
     assert children[-1][1]['callback_data']=='om:close'
     assert 'Sólo lectura' in title
 
