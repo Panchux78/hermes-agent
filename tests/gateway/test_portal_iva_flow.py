@@ -376,7 +376,9 @@ def test_period_accepts_only_month_year_and_queues_preparation():
         assert await flow.text(adapter, _message("08/2026", chat_id="7"))
         preparar.assert_not_awaited()
         await confirm_period(flow, adapter, "7", "7")
-        assert preparar.await_args.args[:-1] == (adapter, "7", "7", state.nonce, item, "08/2026")
+        # #199: el botón anterior de «Un cliente» pasa también el hilo, para pedir la autorización en el mismo chat.
+        assert preparar.await_args.args[:6] == (adapter, "7", "7", state.nonce, item, "08/2026")
+        assert len(preparar.await_args.args) == 8 and preparar.await_args.args[7] is None
         assert key not in flow.states
 
     asyncio.run(scenario())

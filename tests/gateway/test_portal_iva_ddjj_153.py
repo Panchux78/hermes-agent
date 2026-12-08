@@ -100,8 +100,9 @@ def test_inicio_ddjj_entrega_selector_si_vence_el_acuse_del_boton(tmp_path):
 
 def test_menu_orden_y_progreso():
     rows=[r[2] for r in ARCA_CONSULTAS]
-    assert rows.index('pi:ddjj')==rows.index('pi:lote')+1
-    assert aligned_menu_label('arca_consultar','🧾','DDJJ de IVA a Excel').endswith('\u2800')
+    # #199: después de Libros IVA (una entrada, con su paso «Formato») vienen las DDJJ a Excel.
+    assert rows.index('pi:ddjj')==rows.index('om:arca_libros')+1
+    assert aligned_menu_label('arca_consultar','🧾','DDJJ IVA a Excel').endswith('\u2800')
     assert 'percepciones aduaneras' in PortalIvaFlow._progress_text('ddjj:09/2026:aduaneras')
     assert ddjj.progress('ddjj:99/2026:aduaneras') is None
     assert 'Esperando para volver a ingresar' in ddjj.progress('ddjj:09/2026:reconexion')

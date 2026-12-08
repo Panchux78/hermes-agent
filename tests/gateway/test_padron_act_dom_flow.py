@@ -12,8 +12,12 @@ from plugins.platforms.telegram.menu_buttons import ARCA_CONSULTAS
 
 class ContratoPadron(TestCase):
     def test_menu_periodo_y_estado_sin_ausencias_inventadas(self):
-        labels=[v[1] for v in ARCA_CONSULTAS]
-        self.assertEqual(labels.index('Padrón ACT/Dom'),labels.index('Mis Comprobantes')+1)
+        # #199: el padrón con la lista de CUIT queda en Consultar; el Borrador IVA e IIBB, en Preparar.
+        from plugins.platforms.telegram.menu_buttons import ARCA_PREPARAR
+        consultar={v[1]:v[2] for v in ARCA_CONSULTAS};preparar={v[1]:v[2] for v in ARCA_PREPARAR}
+        self.assertEqual(consultar['Padrón: Actividad y domicilio'],'pa:externo')
+        self.assertEqual(preparar['Borrador IVA e IIBB'],'pa:uno')
+        self.assertNotIn('pa:uno',consultar.values())
         self.assertEqual(parse_period('09/2026','pa').visible,('09/2026',))
         with self.assertRaises(ValueError):parse_period('2026-09','pa')
         text=resumen_padron(dict(nombre='Sintética',periodo='09/2026',estado='terminada',resultado=dict(compras=20,ventas=10,excepciones=2)))
