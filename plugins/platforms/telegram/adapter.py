@@ -541,6 +541,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         fiscal_paths = deployment_paths(extra)
         project_dir = fiscal_paths.get("project_dir")
         runtime_python = fiscal_paths.get("runtime_python")
+        from plugins.platforms.telegram.tarjetas_flow import TarjetasFlow
+        self._tarjetas_flow = TarjetasFlow(project_dir, runtime_python or sys.executable)
         portal_executor = fiscal_paths.get("portal_iva_executor")
         self._portal_iva_batch_worker = (
             project_dir / "scripts/portal-iva/portal_iva_lote_worker.py"
@@ -955,7 +957,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             ),
             "bancos": (
                 "Bancos\n\n"
-                "Convertí resúmenes bancarios compatibles a Excel, cruzalos con Libros IVA o concilialos con el mayor. "
+                "Convertí resúmenes bancarios y liquidaciones de tarjetas a Excel. Cruzá resúmenes con Libros IVA o concilialos con el mayor. "
                 "No convierte PDFs generales."
             ),
             "herramientas": (
@@ -1096,6 +1098,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                         callback_data="bx:start",
                     )
                 ],
+                [InlineKeyboardButton(aligned_menu_label(page, "💳", "Procesar liquidaciones de tarjetas"), callback_data="tj:start")],
                 [InlineKeyboardButton(aligned_menu_label(page, "🔀", "Cruce con Libros IVA"), callback_data="cx:start")],
                 [
                     InlineKeyboardButton(
@@ -5148,6 +5151,25 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if fiscal_flow.conflicts_with_start(self, data, cb["chat_id"], cb["thread_id"], query.from_user.id):
                 await query.answer(text="Completá o cancelá la operación en curso antes de iniciar otra.")
                 return
+        tarjetas = getattr(self, '_tarjetas_flow', None)
+        if tarjetas is not None and data.startswith('tj:'):
+            if not await self._callback_authorized(query, cb, 'No estás autorizado para procesar liquidaciones.'):
+                return
+            if str(cb['chat_type']).lower() != 'private':
+                await query.answer('Enviá las liquidaciones por privado.')
+                return
+            actor = int(query.from_user.id)
+            if data == 'tj:start':
+                for nombre in ('_pdf_xlsx_flow', '_batch_pdf_xlsx_flow', '_cruce_iva_flow',
+                               '_cruce_iva_meses_flow', '_conciliacion_mayor_flow'):
+                    flujo = getattr(self, nombre, None)
+                    if flujo is not None:
+                        flujo.cancel_pending(cb['chat_id'], cb['thread_id'], str(actor))
+            await tarjetas.callback(self, query, data, cb['chat_id'], cb['thread_id'], actor)
+            return
+        if tarjetas is not None and data.startswith(('om:', 'px:', 'bx:', 'cx:', 'cxm:', 'cm:')):
+            tarjetas.cancelar(cb['chat_id'], query.from_user.id)
+
         # --- Administración ContaBot: technical DM only ---
         if data.startswith("oa:") or data == "om:administracion":
             if not self._is_technical_administrator_callback(query):
@@ -7367,6 +7389,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         conciliacion_flow = getattr(self, '_conciliacion_mayor_flow', None)
         if msg.document and conciliacion_flow is not None and await conciliacion_flow.document(self, msg):
+            return
+
+        tarjetas = getattr(self, '_tarjetas_flow', None)
+        if msg.document and tarjetas is not None and await tarjetas.document(self, msg):
             return
 
         if msg.document and await self._batch_pdf_xlsx_flow.document(self, msg):

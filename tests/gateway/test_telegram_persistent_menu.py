@@ -170,7 +170,7 @@ def test_photo_menu_navigation_edits_the_caption(monkeypatch):
         query.edit_message_caption.assert_awaited_once_with(
             caption=(
                 "Bancos\n\n"
-                "Convertí resúmenes bancarios compatibles a Excel, cruzalos con Libros IVA o concilialos con el mayor. "
+                "Convertí resúmenes bancarios y liquidaciones de tarjetas a Excel. Cruzá resúmenes con Libros IVA o concilialos con el mayor. "
                 "No convierte PDFs generales."
             ),
             reply_markup=[
@@ -181,6 +181,7 @@ def test_photo_menu_navigation_edits_the_caption(monkeypatch):
                         "callback_data": "bx:start",
                     }
                 ],
+                [{"text": "💳  Procesar liquidaciones de tarjetas", "callback_data": "tj:start"}],
                 [
                     {
                         "text": "🔀  Cruce con Libros IVA" + "\u200a" * 2 + "\u2800" * 11,
