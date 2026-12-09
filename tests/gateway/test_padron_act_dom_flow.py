@@ -35,7 +35,7 @@ class FlujoPadron(IsolatedAsyncioTestCase):
         with patch.object(f,'_query',return_value=[dict(id=1,nombre='Sintética uno',cuit='99000000001',slug='sintetica-uno'),dict(id=2,nombre='Sintética dos',cuit='99000000002',slug='sintetica-dos')]):
             await f.text(SimpleNamespace(),msg)
         self.assertEqual(s.stage,'buscar');self.assertIsNotNone(s.offer)
-        self.assertIn('Elegí uno',msg.reply_text.await_args.args[0])
+        self.assertIn('Elegí un contribuyente',msg.reply_text.await_args.args[0])
 
     async def test_submit_encola_mismo_periodo_sin_organismo(self):
         f=PadronActDomFlow();s=State('990000002','nonce','periodo','uno',contributor=dict(id=1,nombre='Sintética'))

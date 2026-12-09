@@ -21,7 +21,7 @@ async def test_canal_privado_y_periodo_estandar():
     scope.search.return_value = [{'id': 7, 'nombre': 'Cliente de prueba', 'cuit': '00000000000', 'slug': 'prueba'}]
     flow._scope = lambda: scope
     assert await flow.callback(adapter, click, 'apo:uno', 42, None, '42')
-    assert 'nombre, CUIT o slug' in bot.send_message.call_args.kwargs['text']
+    assert 'nombre, CUIT o alias' in bot.send_message.call_args.kwargs['text']
     msg = SimpleNamespace(chat_id=42, from_user=SimpleNamespace(id=42), text='cliente', message_id=88, reply_text=AsyncMock())
     assert await flow.text(adapter, msg, update_id=12)
     assert 'MM/AAAA' in bot.send_message.call_args.kwargs['text']

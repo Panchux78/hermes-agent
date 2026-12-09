@@ -4,10 +4,13 @@ import asyncio
 from datetime import datetime
 import json
 import re
+import secrets
 from time import monotonic
 from zoneinfo import ZoneInfo
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from .contabot_compartido import cargar
+from .contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer, include_unavailable, selection_command
+from .fiscal_scope import InvalidCuit, validate_search_term
 from .vencimientos_flow import VencimientosFlow
 
 GRUPOS={'ganancias':'Ganancias · anticipos','bienes':'Bienes Personales','iva':'IVA','f931':'F.931'}
@@ -18,6 +21,7 @@ def botones(opciones):
 class VepMesFlow:
     def __init__(self):
         self.sesiones={}
+        self.directorio = VencimientosFlow()
 
     async def operar(self,actor,accion,**datos):
         def ejecutar():
@@ -30,7 +34,7 @@ class VepMesFlow:
         return resultado
 
     async def menu(self,msg,s,actor):
-        s['campo']=None
+        self.cancelar_entrada(actor)
         recientes=await self.operar(actor,'recientes')
         cfg=await self.operar(actor,'config')
         opciones=[('Elegir mes','mes'),('Un cliente','buscar'),('Mi cartera','cartera')]
@@ -81,8 +85,9 @@ class VepMesFlow:
         if not s or s['hasta']<monotonic() or accion=='start':
             s=self.sesiones[actor]={'mes':datetime.now(ZoneInfo('America/Argentina/Buenos_Aires')).strftime('%Y-%m'),
                                     'campo':None,'hasta':monotonic()+900}
-        s['hasta']=monotonic()+900
-        self.cancelar_entrada(actor)
+        if not accion.startswith(('select:', 'cancel:')):
+            self.cancelar_entrada(actor)
+            s['hasta']=monotonic()+900
         try:
             if accion=='start':
                 await self.menu(msg,s,actor)
@@ -93,14 +98,27 @@ class VepMesFlow:
                     await self.menu(msg,s,actor)
                 else:
                     await msg.reply_text('Elegí el mes de la agenda.',reply_markup=botones([(m,'mes:'+m) for m in meses]))
-            elif accion in ('buscar','dia'):
-                prompt={'buscar':'Nombre del cliente','dia':'Día del mes (1 a 31)'}[accion]
-                entrada=await msg.reply_text(prompt,reply_markup=ForceReply(selective=True))
-                s.update(campo=accion,prompt=entrada.message_id)
-            elif accion=='cartera' or re.fullmatch(r'cliente:\d+',accion):
-                cid=int(accion.split(':')[1]) if accion!='cartera' else None
-                r=await self.operar(actor,'iniciar',mes=s['mes'],cliente=cid)
-                await self.resultado(msg,actor,r['id'],0)
+            elif accion == 'buscar':
+                nonce = secrets.token_hex(5)
+                s.update(campo='buscar', selector_nonce=nonce, selector_started=monotonic(),
+                         oferta=ContributorOffer.from_rows([]))
+                entrada = await msg.reply_text(
+                    CONTRIBUTOR_PROMPT, reply_markup=botones([('✕  Cancelar', f'cancel:{nonce}')])
+                )
+                if s.get('selector_nonce') == nonce:
+                    s['prompt'] = entrada.message_id
+            elif accion == 'dia':
+                entrada=await msg.reply_text('Día del mes (1 a 31)',reply_markup=ForceReply(selective=True))
+                s.update(campo='dia',prompt=entrada.message_id)
+            elif accion == 'cartera':
+                await self._iniciar_cliente(msg, actor, s, None)
+            elif re.fullmatch(r'select:[0-9a-f]{10}:[0-9]+', accion):
+                _, nonce, cid = accion.split(':')
+                if s.get('campo') == 'buscar' and nonce == s.get('selector_nonce') and s['oferta'].pick(int(cid)):
+                    await self._iniciar_cliente(msg, actor, s, int(cid))
+            elif accion.startswith('cancel:'):
+                if s.get('campo') == 'buscar' and accion == f"cancel:{s.get('selector_nonce')}":
+                    await self.menu(msg, s, actor)
             elif re.fullmatch(r'ver:\d+:\d+',accion):
                 _,jid,pagina=accion.split(':')
                 await self.resultado(msg,actor,int(jid),int(pagina))
@@ -129,32 +147,79 @@ class VepMesFlow:
 
     def cancelar_entrada(self, actor):
         if s := self.sesiones.get(actor):
-            s.pop('campo', None)
-            s.pop('prompt', None)
+            for key in ('campo', 'prompt', 'selector_nonce', 'selector_started', 'oferta'):
+                s.pop(key, None)
 
-    async def text(self,msg):
-        actor=msg.from_user.id if msg.from_user else None
-        s=self.sesiones.get(actor)
-        if not s or not s.get('campo') or s['hasta']<monotonic() or msg.chat.type!='private' or msg.chat.id!=actor:
-            return False
-        valor=(msg.text or '').strip()
-        campo=s['campo']
-        if msg.reply_to_message is not None:
-            if msg.reply_to_message.message_id!=s.get('prompt'):
-                return False
-        elif campo!='buscar' or not valor or valor.startswith('/'):
-            return False
+    async def _iniciar_cliente(self, msg, actor, state, cid):
         self.cancelar_entrada(actor)
+        r = await self.operar(actor, 'iniciar', mes=state['mes'], cliente=cid)
+        await self.resultado(msg, actor, r['id'], 0)
+
+    async def _buscar(self, msg, actor, state):
+        term = selection_command(msg.text)
+        if term == 'cancelar':
+            await self.menu(msg, state, actor)
+            return
+        if not term or term == 'listo':
+            await msg.reply_text(CONTRIBUTOR_PROMPT)
+            return
+        pending = ContributorOffer.from_rows([])
+        state['oferta'] = pending
         try:
-            if campo=='dia' and re.fullmatch(r'\d{1,2}',valor) and 1<=int(valor)<=31 and 'config' in s:
-                s['config']['dia']=int(valor)
-                await self.config(msg,s)
-            elif campo=='buscar' and valor:
-                rows=await self.operar(actor,'clientes',q=valor[:100])
-                opciones=[(r['nombre'][:60],f"cliente:{r['cid']}") for r in rows]
-                await msg.reply_text('Elegí un cliente.' if opciones else 'Sin coincidencias.',reply_markup=botones(opciones+[('Volver','start')]))
-            else:
-                await msg.reply_text('El valor ingresado no es válido.',reply_markup=botones([('Volver','start')]))
-        except (RuntimeError,ValueError):
-            await msg.reply_text('No se pudo leer la cartera.',reply_markup=botones([('Volver','start')]))
+            rows = await asyncio.to_thread(self.directorio._search, actor, validate_search_term(msg.text)[:100])
+            accepted = []
+            for row in rows:
+                cid = int(row['id'])
+                available = await self.operar(actor, 'clientes', q=str(cid))
+                if any(int(r['cid']) == cid for r in available):
+                    accepted.append(row)
+        except InvalidCuit:
+            await msg.reply_text('El CUIT no es válido. Revisalo y escribilo de nuevo.')
+            return
+        except (RuntimeError, ValueError):
+            await msg.reply_text('No se pudo leer la cartera. Probá nuevamente.')
+            return
+        if self.sesiones.get(actor) is not state or state.get('oferta') is not pending:
+            return
+        if state['hasta'] < monotonic():
+            return
+        offer = ContributorOffer.from_rows(include_unavailable(accepted, rows, 'Fuera del alcance de VEP del mes para tu estudio.'))
+        state['oferta'] = offer
+        if offer.single is not None:
+            await self._iniciar_cliente(msg, actor, state, int(offer.single['id']))
+        else:
+            await msg.reply_text(offer.message, reply_markup=offer.keyboard(
+                callback_prefix='vm', nonce=state['selector_nonce'], cancel_text='✕  Cancelar'))
+
+    def entrada_pendiente(self, msg):
+        actor = msg.from_user.id if msg.from_user else None
+        state = self.sesiones.get(actor)
+        if not state or not state.get('campo') or msg.chat.type != 'private' or msg.chat.id != actor:
+            return None
+        if msg.reply_to_message is not None:
+            return state if msg.reply_to_message.message_id == state.get('prompt') else None
+        value = (msg.text or '').strip()
+        return state if state['campo'] == 'buscar' and value and not value.startswith('/') else None
+
+    async def text(self, msg, *, solo_preferencia=False):
+        state = self.entrada_pendiente(msg)
+        if state is None or state['hasta'] < monotonic():
+            return False
+        actor = msg.from_user.id
+        if state['campo'] == 'buscar':
+            if solo_preferencia:
+                return False
+            try:
+                await self._buscar(msg, actor, state)
+            except (RuntimeError, ValueError, KeyError):
+                await msg.reply_text('No se pudo completar la consulta para tu estudio.',
+                                     reply_markup=botones([('Volver', 'start')]))
+            return True
+        value = (msg.text or '').strip()
+        self.cancelar_entrada(actor)
+        if re.fullmatch(r'\d{1,2}', value) and 1 <= int(value) <= 31 and 'config' in state:
+            state['config']['dia'] = int(value)
+            await self.config(msg, state)
+        else:
+            await msg.reply_text('El valor ingresado no es válido.', reply_markup=botones([('Volver', 'start')]))
         return True

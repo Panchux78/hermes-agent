@@ -417,6 +417,6 @@ def test_bancos_menu_lists_cruce_below_the_bank_statements(monkeypatch):
                         lambda text, callback_data: {"text": text, "callback_data": callback_data})
     monkeypatch.setattr(adapter_module, "InlineKeyboardMarkup", lambda rows: rows)
     rows = TelegramAdapter._menu_panel_keyboard("bancos")
-    assert [row[0]["callback_data"] for row in rows[:3]] == ["px:start", "bx:start", "cx:start"]
-    assert rows[2][0]["text"] == aligned_menu_label("bancos", "🔀", "Cruce con Libros IVA")
+    assert [row[0]["callback_data"] for row in rows[:4]] == ["px:start", "bx:start", "tj:start", "cx:start"]
+    assert rows[3][0]["text"] == aligned_menu_label("bancos", "🔀", "Cruce con Libros IVA")
     assert ("bancos", "Cruce con Libros IVA") in MENU_ALIGNMENT_PADDING

@@ -6846,7 +6846,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 if await respuesta_captcha(iva_flow, msg):
                     return
             vep_mes = getattr(self, "_vep_mes_flow", None)
-            if vep_mes is not None and await vep_mes.text(msg):
+            if vep_mes is not None and await vep_mes.text(msg, solo_preferencia=True):
+                return
+            from plugins.platforms.telegram.contributor_selector import route_active_selection
+            if await route_active_selection(self, msg, update_id=getattr(update, 'update_id', None)):
                 return
             meses_flow = getattr(self, '_cruce_iva_meses_flow', None)
             if meses_flow is not None and await meses_flow.text(self, msg):
