@@ -502,6 +502,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         from plugins.platforms.telegram.pdf_security_flow import PdfSecurityFlow
         from plugins.platforms.telegram.pdf_xlsx_flow import PdfXlsxFlow
         from plugins.platforms.telegram.portal_iva_flow import PortalIvaFlow
+        from plugins.platforms.telegram.vep_mes_flow import VepMesFlow
+        self._vep_mes_flow = VepMesFlow()
         from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
         from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
         from plugins.platforms.telegram.panel_captcha_bridge import PanelCaptchaBridge
@@ -4865,7 +4867,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if presentadas is not None and getattr(presentadas, 'states', {}):
                 from plugins.platforms.telegram.fiscal_query_flow import FiscalQueryFlow
                 from plugins.platforms.telegram.provinciales_iibb import flows as iibb_flows
-                starts = set(FiscalQueryFlow.START_CALLBACKS) | {'ci:start','ve:start','px:start','bx:start','cx:start','cx:meses'}
+                starts = set(FiscalQueryFlow.START_CALLBACKS) | {'vm:start','ci:start','ve:start','px:start','bx:start','cx:start','cx:meses'}
                 starts.update(f'{prefix}:{mode}' for prefix in iibb_flows(self) for mode in ('uno','lote','cartera'))
                 key = presentadas._key(cb['chat_id'], cb['thread_id'], str(query.from_user.id))
                 if key in presentadas.states and data in starts:
@@ -5003,6 +5005,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # --- Operational menu mockup ---
         if data.startswith("om:"):
             await self._handle_operational_menu_callback(query, data)
+            return
+
+        if data.startswith("vm:"):
+            if await self._callback_authorized(query, cb, "No estás autorizado para consultar VEP."):
+                await self._vep_mes_flow.callback(query, data)
             return
 
         # --- Vencimientos ARCA ---
@@ -6854,6 +6861,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             for flow in iibb_flows(self).values():
                 if await flow.text(self, msg):return
             if await self._portal_iva_flow.text(self, msg):
+                return
+            vep_mes = getattr(self, "_vep_mes_flow", None)
+            if vep_mes is not None and await vep_mes.text(msg):
                 return
             if await self._vencimientos_flow.text(self, msg):
                 return

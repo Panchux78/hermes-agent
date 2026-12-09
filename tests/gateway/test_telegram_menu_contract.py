@@ -176,6 +176,7 @@ def test_arca_query_alignment_preserves_actions_labels_and_navigation(monkeypatc
     rows = _rows(TelegramAdapter._menu_panel_keyboard("arca_consultar"))
     actions = [
         # #199: orden y nombres del documento de la contadora (07/12/2026), los mismos que en el panel.
+        ("vm:start", "📋", "VEP del mes"),
         ("ve:start", "📅", "Vencimientos"),
         ("ci:start", "🪪", "Constancias de inscripción"),
         ("pa:externo", "📇", "Padrón: Actividad y domicilio"),
