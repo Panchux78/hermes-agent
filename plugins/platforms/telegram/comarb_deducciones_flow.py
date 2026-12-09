@@ -382,14 +382,17 @@ class ComarbDeduccionesFlow:
                 await query.answer("Esa selección ya no está vigente.")
                 return True
             picked = state.offer.pick(int(parts[3]))
-            fresh = await asyncio.to_thread(self._scope().by_id, user_id, int(parts[3])) if picked else []
+            if picked is None:
+                await query.answer("Esta opción ya no está disponible.")
+                return True
+            fresh = await asyncio.to_thread(self._scope().by_id, user_id, int(parts[3]))
             if self.states.get(key) is not state or state.stage != "buscar":
                 await query.answer("Esa selección ya no está vigente.")
                 return True
             if len(fresh) != 1:
                 await query.answer()
                 await adapter._bot.send_message(chat_id=chat_id, text=self.rechazos["sin_acceso"], reply_markup=self._back())
-                self.states.pop(key, None)
+                state.offer = None
                 return True
             await query.answer()
             await self._chosen_contributor(adapter, chat_id, state, fresh[0])

@@ -19,14 +19,13 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
+from plugins.platforms.telegram.contributor_selector import consume_selection_command
 from plugins.platforms.telegram.menu_buttons import aligned_menu_label, menu_label
 from plugins.platforms.telegram.ccma_artifact import nombre_guardado, vencimientos_destino
 from plugins.platforms.telegram import documentos_contabot as documentos
 from plugins.platforms.telegram.contabot_compartido import ruta as ruta_compartida
 from plugins.platforms.telegram.contributor_selector import (
     CONTRIBUTOR_PROMPT,
-    MULTIPLE_CONTRIBUTORS_TEXT,
     ContributorOffer,
 )
 
@@ -373,6 +372,9 @@ class VencimientosFlow:
             self.states.pop(key, None); await message.reply_text("La consulta venció. Iniciá una nueva."); return True
         if getattr(state, "stage", "search") == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
             return True
+        if getattr(state, "stage", "search") == "format":
+            await self._ask_format(message, state, edit=False)
+            return True
         try:
             rows = await asyncio.to_thread(self._search, int(state.user_id), message.text or "")
         except Exception:
@@ -381,14 +383,12 @@ class VencimientosFlow:
         if self.states.get(key) is not state:
             return True
         state.candidates = offer.candidates
-        if offer.status == "empty":
-            await message.reply_text(NO_CONTRIBUTORS_TEXT, reply_markup=self._cancel(state.nonce)); return True
-        if offer.status == "single":
+        if offer.single is not None:
             self._select_subject(state, offer.single)
             await self._ask_format(message, state, edit=False)
             return True
         await message.reply_text(
-            MULTIPLE_CONTRIBUTORS_TEXT,
+            offer.message,
             reply_markup=self._candidate_keyboard(rows, state.nonce),
         )
         return True
