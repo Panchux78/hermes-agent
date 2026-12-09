@@ -7,6 +7,7 @@ BRAILLE_PATTERN_BLANK = "\u2800"
 # #199: un solo menú para el panel y Telegram. Mismos grupos, orden y nombres que la barra lateral
 # del panel; ARCA sigue el orden de la contadora (07/12/2026). Lo que todavía no existe no se muestra.
 ARCA_CONSULTAS = (
+    ('📋', 'VEP del mes', 'vm:start'),
     ('📅', 'Vencimientos', 've:start'),
     ('🪪', 'Constancias de inscripción', 'ci:start'),
     ('📇', 'Padrón: Actividad y domicilio', 'pa:externo'),

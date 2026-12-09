@@ -140,6 +140,22 @@ async def respuesta_captcha(flow, message):
 
 
 async def actualizar(flow, adapter, actor, pedido, tipo):
+    if tipo == 'vep_mes':
+        async def aviso(accion):
+            query = f"SELECT console.fn_vep_mes_aviso({int(actor)},{int(pedido)},'{accion}')::text"
+            rows = await asyncio.to_thread(flow._write_query, query)
+            return rows[0] if rows else None
+
+        claimed = await aviso('reclamar')
+        if claimed:
+            try:
+                abrir = InlineKeyboardMarkup([[InlineKeyboardButton('Ver lista', callback_data=f'vm:ver:{pedido}:0')]])
+                await flow._send(adapter, actor, f"VEP del mes · {claimed['mes']} · Consulta #{pedido} terminada.", reply_markup=abrir)
+            except Exception:
+                await aviso('error')
+                raise
+            await aviso('enviada')
+        return
     async def estado(accion, data=None):
         return await asyncio.to_thread(_call, flow, actor, pedido, accion, data, tipo=tipo)
 
