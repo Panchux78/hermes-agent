@@ -102,10 +102,12 @@ def test_database_queries_scope_agip_to_clave_ciudad(monkeypatch):
     flow._search("empresa", "7")
     flow._by_id(2, "7")
 
-    assert len(queries) == 2
-    assert all("fn_buscar_contribuyente_fiscal" in sql for sql in queries)
+    assert len(queries) == 3
+    assert "fn_comarb_deducciones_buscar_telegram" in queries[1]
     assert flow._scope().entity == "AGIP - Clave Ciudad"
-    assert all("representative_id" in sql for sql in queries)
+    for operation_sql in (queries[0], queries[2]):
+        assert "fn_buscar_contribuyente_fiscal" in operation_sql
+        assert "representative_id" in operation_sql
 
 
 def test_searching_represented_contributor_resolves_unique_credential_holder(monkeypatch):

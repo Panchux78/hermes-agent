@@ -17,7 +17,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def teclados(monkeypatch):
     """El conftest reemplaza telegram por un mock: botones y teclados simples, como en las otras pruebas."""
-    import plugins.platforms.telegram.lote_selector as ls
+    import plugins.platforms.telegram.contributor_selector as ls
     import plugins.platforms.telegram.comarb_deducciones_flow as cdf
     for module in (ls, cdf):
         monkeypatch.setattr(module, 'InlineKeyboardButton', lambda text, callback_data: SimpleNamespace(text=text, callback_data=callback_data))
@@ -79,7 +79,7 @@ def test_selector_filtra_tilda_marca_visibles_mis_clientes_y_tope():
     assert len(lote.marcados) == 5
     lote.accion('m')
     assert lote.marcados == {3, 4}  # «Mis clientes» = asignados
-    lote.accion('t', '3'); lote.accion('t', '99')  # ajeno a la lista: no se tilda
+    lote.accion('u', '3'); lote.accion('t', '99')  # ajeno a la lista: no se tilda
     assert lote.marcados == {4}
     datos = [cb for _, cb in botones(lote.teclado('cd'))]
     assert all(len(cb.encode()) <= 64 for cb in datos)
@@ -101,9 +101,9 @@ def test_lote_de_deducciones_corre_solo_los_tildados():
         state = f.states[f._key(42, None, '42')]
         for cid in ('2', '3', '7'):
             await f.callback(a, query(f'cd:lt:{state.nonce}:{cid}'), f'cd:lt:{state.nonce}:{cid}', 42, None, '42')
-        await f.callback(a, query(f'cd:lt:{state.nonce}:7'), f'cd:lt:{state.nonce}:7', 42, None, '42')  # destildar
+        await f.callback(a, query(f'cd:lu:{state.nonce}:7'), f'cd:lu:{state.nonce}:7', 42, None, '42')  # destildar
         await f.callback(a, query(f'cd:lc:{state.nonce}'), f'cd:lc:{state.nonce}', 42, None, '42')
-        assert '2 clientes tildados' in a._bot.send_message.await_args.kwargs['text']
+        assert '2 contribuyentes elegidos' in a._bot.send_message.await_args.kwargs['text']
         m = msg('07/2026'); await f.text(a, m)
         await confirm_period(f, a, 42, '42')
         assert fake.sql[-1] == "SELECT console.fn_comarb_deducciones_lote_telegram(42,'07/2026','deducciones',ARRAY[2,3]::bigint[])::text;"

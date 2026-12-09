@@ -26,6 +26,7 @@ from plugins.platforms.telegram.contributor_selector import (
 )
 from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
+from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.pdf_xlsx_flow import PdfXlsxFlow
 
@@ -566,10 +567,13 @@ class CruceIvaFlow:
             return False
         if time.monotonic() - state.created_at > self.TTL:
             self.states.pop(key, None)
-            return False
+            await message.reply_text("La selección venció. Volvé a abrir la función desde el menú.")
+            return True
         if state.stage == "upload":
             await message.reply_text("Esperaba el Excel (.xlsx) como documento. Mandalo adjunto o tocá Cancelar.",
                                      reply_markup=self._cancel_keyboard(state.nonce))
+            return True
+        if state.stage == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
             return True
         try:
             rows = await asyncio.to_thread(self._search, int(state.user_id), message.text or "")
@@ -579,8 +583,11 @@ class CruceIvaFlow:
                                      reply_markup=self._cancel_keyboard(state.nonce))
             return True
         state.created_at = time.monotonic()
+        if self.states.get(key) is not state:
+            return True
+        state.candidates = offer.candidates
         if offer.status == "empty":
-            await message.reply_text("No encontré un cliente autorizado con ese nombre, CUIT o alias.",
+            await message.reply_text(NO_CONTRIBUTORS_TEXT,
                                      reply_markup=self._cancel_keyboard(state.nonce))
             return True
         if offer.status == "single":
@@ -590,7 +597,6 @@ class CruceIvaFlow:
             state.stage = "source"
             await message.reply_text(self._source_text(state), reply_markup=self._source_keyboard(state.nonce))
             return True
-        state.candidates = offer.candidates
         await message.reply_text(
             MULTIPLE_CONTRIBUTORS_TEXT,
             reply_markup=offer.keyboard(callback_prefix="cx", nonce=state.nonce,

@@ -15,6 +15,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from plugins.platforms.telegram.contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer, MULTIPLE_CONTRIBUTORS_TEXT
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
+from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.period_input import SPECS, period_callback, propose_period
 from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
@@ -219,6 +220,8 @@ class ConciliacionMayorFlow:
             await message.reply_text('La conciliación venció. Volvé a iniciarla desde Bancos.')
             return True
         state.updated = time.monotonic()
+        if state.stage == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
+            return True
         raw = (message.text or '').strip()
         try:
             await self._text(adapter, message, state, raw)
@@ -233,10 +236,10 @@ class ConciliacionMayorFlow:
         if state.stage == 'search':
             rows = await asyncio.to_thread(self._search, int(state.user), raw)
             offer = ContributorOffer.from_rows(rows)
+            state.candidates = offer.candidates
             if offer.status == 'empty':
-                await self._say(message, state, 'No encontré un cliente autorizado con ese nombre, CUIT o alias.')
+                await self._say(message, state, NO_CONTRIBUTORS_TEXT)
             elif offer.status == 'multiple':
-                state.candidates = offer.candidates
                 await message.reply_text(MULTIPLE_CONTRIBUTORS_TEXT, reply_markup=offer.keyboard(callback_prefix='cm', nonce=state.nonce, cancel_text=menu_label('✕','Cancelar')))
             else:
                 state.candidate, state.stage = offer.single, 'period'

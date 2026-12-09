@@ -27,7 +27,7 @@ TEXTO = {'tipo': 'carga', 'version': '2026-12-07', 'casilla': 'Declaro haber rev
 def teclados(monkeypatch):
     import plugins.platforms.telegram.adapter as a
     import plugins.platforms.telegram.comarb_deducciones_flow as cdf
-    import plugins.platforms.telegram.lote_selector as ls
+    import plugins.platforms.telegram.contributor_selector as ls
     for module in (a, ls, cdf, autorizacion_fiscal):
         monkeypatch.setattr(module, 'InlineKeyboardButton', lambda text, callback_data=None, url=None: SimpleNamespace(text=text, callback_data=callback_data, url=url))
         monkeypatch.setattr(module, 'InlineKeyboardMarkup', lambda rows: SimpleNamespace(inline_keyboard=rows))

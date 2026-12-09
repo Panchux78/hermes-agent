@@ -142,7 +142,7 @@ def test_sin_resultados_de_busqueda_no_revela_ni_encola(monkeypatch):
         await flow.callback(adapter, _query("cd:uno"), "cd:uno", 42, None, "42")
         msg = _msg("30-99999999-7")
         await flow.text(adapter, msg)
-        assert "con tu acceso actual" in msg.reply_text.await_args.args[0]
+        assert "No encontré contribuyentes" in msg.reply_text.await_args.args[0]
         assert flow.sql == []
     asyncio.run(scenario())
 

@@ -2,8 +2,15 @@
 import asyncio
 import logging
 import re
+import time
 
-from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, _STATE_TTL_SECONDS
+from plugins.platforms.telegram.contributor_selector import (
+    BATCH_PROMPT, CONTRIBUTOR_PROMPT, MAXIMO, PICK_AT_LEAST_ONE, add_contributor, selection_command,
+)
+from plugins.platforms.telegram.period_input import SPECS
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import FiscalScope
 
@@ -41,13 +48,53 @@ class ApocrifosFlow(ComarbDeduccionesFlow):
             await query.answer('Pedí la revisión en el chat privado con ContaBot.')
             return True
         action = data.split(':', 2)[1]
+        if action == 'varios':
+            key = self._key(chat_id, thread_id, user_id)
+            state = self.states.get(key)
+            if (not state or state.stage != 'buscar' or data != f'apo:varios:{state.nonce}'
+                    or time.monotonic() - state.created_at > _STATE_TTL_SECONDS):
+                await query.answer('Esa selección ya no está vigente.')
+                return True
+            state.modo = 'varios'
+            state.offer = None
+            await query.answer()
+            await adapter._bot.send_message(chat_id=chat_id, text=BATCH_PROMPT, reply_markup=self._cancel(state))
+            return True
         if action not in {'uno', 'cancel', 'select', 'period'}:
             await query.answer('Volvé a abrir Proveedores apócrifos desde el menú de ARCA.')
             return True
         return await super().callback(adapter, query, data, chat_id, thread_id, user_id)
 
+    def _selection_start_keyboard(self, nonce):
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton('Elegir varios', callback_data=f'apo:varios:{nonce}')],
+            *super()._selection_start_keyboard(nonce).inline_keyboard,
+        ])
+
+    def _cancel(self, state):
+        return InlineKeyboardMarkup([[InlineKeyboardButton('✕  Cancelar', callback_data=f'apo:cancel:{state.nonce}')]])
+
+    async def _chosen_contributor(self, adapter, chat_id, state, item):
+        if state.modo != 'varios':
+            return await super()._chosen_contributor(adapter, chat_id, state, item)
+        if len(state.selected_clients) >= MAXIMO and not any(i['id'] == item['id'] for i in state.selected_clients):
+            feedback = f'Podés elegir hasta {MAXIMO} contribuyentes.'
+        else:
+            feedback = add_contributor(state.selected_clients, item)
+        state.offer = None
+        await adapter._bot.send_message(chat_id=chat_id, text=f'{feedback}\n{BATCH_PROMPT}', reply_markup=self._cancel(state))
+
     async def text(self, adapter, msg, *, update_id=None):
         state = self.states.get(self._key(msg.chat_id, getattr(msg, 'message_thread_id', None), str(msg.from_user.id)))
+        if (state and state.stage == 'buscar' and state.modo == 'varios' and selection_command(msg.text) == 'listo'
+                and time.monotonic() - state.created_at <= _STATE_TTL_SECONDS):
+            if not state.selected_clients:
+                await msg.reply_text(PICK_AT_LEAST_ONE)
+                return True
+            state.stage, state.offer = 'periodo', None
+            await msg.reply_text(f'{len(state.selected_clients)} contribuyentes elegidos.\n' + SPECS['apo'].prompt,
+                                 reply_markup=self._cancel(state))
+            return True
         if state is not None and state.stage == 'periodo' and getattr(state, 'period_candidate', None) is None:
             state.apoc_entrada = f'update:{update_id}/mensaje:{getattr(msg, "message_id", None)}'
         return await super().text(adapter, msg)
@@ -56,6 +103,8 @@ class ApocrifosFlow(ComarbDeduccionesFlow):
         if self.states.get(key) is not state:
             return True
         actor = FiscalScope._telegram_id(state.user_id)
+        if state.modo == 'varios':
+            return await self._submit_batch(msg, state, key, actor, selection.visible[0])
         cid = int(state.contributor['id'])
         period = selection.visible[0]
         entrada = getattr(state, 'apoc_entrada', '')
@@ -80,6 +129,37 @@ class ApocrifosFlow(ComarbDeduccionesFlow):
         else:
             await msg.reply_text(f"{self.title} · {state.contributor['nombre']} · {period}\n"
                 'Revisión pedida. Te aviso por este chat cuando termine.', reply_markup=self._back())
+        return True
+
+    async def _submit_batch(self, msg, state, key, actor, period):
+        entrada = getattr(state, 'apoc_entrada', '')
+        if not _MONTH.fullmatch(period) or not _ENTRY.fullmatch(entrada):
+            await msg.reply_text('No pude validar el pedido. Volvé a escribir el mes.')
+            return True
+        selected = {int(item['id']): item['nombre'] for item in state.selected_clients}
+        ids = ','.join(str(cid) for cid in selected)
+        self.states.pop(key, None)
+        try:
+            results = await asyncio.to_thread(self._write,
+                "SELECT json_build_object('id',cid,'respuesta',console.fn_apoc_telegram_accion("
+                f"{actor},'pedir',NULL,cid,'{period}','{entrada}'))::text "
+                f"FROM unnest(ARRAY[{ids}]::bigint[]) cid;")
+            if (len(results) != len(selected) or {r['id'] for r in results} != set(selected)):
+                raise ValueError('acuses_incompletos')
+        except Exception:
+            await msg.reply_text('No pude confirmar el lote. Revisá Historial antes de volver a pedirlo.', reply_markup=self._back())
+            return True
+        completed = sum(bool((r['respuesta'] or {}).get('id_revision')) for r in results)
+        omitted = []
+        for result in results:
+            answer = result['respuesta'] or {}
+            if answer.get('id_revision'):
+                continue
+            reasons = {'en_curso': 'ya hay una revisión en curso', 'periodo_futuro': 'el mes es posterior al actual'}
+            omitted.append(f"• {selected[result['id']]}: {reasons.get(answer.get('error'), 'no habilitado para este pedido')}.")
+        await msg.reply_text(f'{completed} revisiones pedidas de {len(selected)}.' +
+                             ('\nNo incluidos:\n' + '\n'.join(omitted[:10]) if omitted else ''),
+                             reply_markup=self._back())
         return True
 
     async def poll(self, adapter):

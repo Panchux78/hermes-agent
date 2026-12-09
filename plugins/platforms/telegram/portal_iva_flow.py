@@ -31,8 +31,8 @@ from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.bot_run_history import BotRunHistory, RunHandle
 from plugins.platforms.telegram.documentos_contabot import CODIGO_CUOTA, archivo_guardado, mensaje_si_cuota
 from plugins.platforms.telegram.contributor_selector import (
+    BATCH_PROMPT, PICK_AT_LEAST_ONE, add_contributor, consume_selection_command, include_unavailable, selection_command,
     CONTRIBUTOR_PROMPT,
-    MULTIPLE_CONTRIBUTORS_TEXT,
     ContributorOffer,
 )
 from plugins.platforms.telegram.fiscal_scope import (
@@ -275,7 +275,10 @@ class PortalIvaFlow:
         return (operation,) if operation in ("mis-retenciones", "mis-comprobantes", "ddjj-iva", "f931") else ()
 
     def _search(self, term: str, telegram_id: Any, operation: str | None = None) -> list[dict[str, Any]]:
-        return self._scope(operation).search(telegram_id, term)
+        scope = self._scope(operation)
+        eligible = scope.search(telegram_id, term)
+        complete = scope.visible(telegram_id, term)
+        return include_unavailable(eligible, complete)
 
     def _by_id(self, item_id: int, telegram_id: Any, operation: str | None = None) -> list[dict[str, Any]]:
         return self._scope(operation).by_id(telegram_id, item_id)
@@ -451,7 +454,7 @@ class PortalIvaFlow:
         except TimedOut:
             # El acuse del botón no es el inicio fiscal. Mandar la pregunta una sola vez.
             logger.warning("[PORTAL-IVA] callback ack timed out stage=contributor_prompt operation=%s", operation)
-        prompt = CONTRIBUTOR_PROMPT
+        prompt = BATCH_PROMPT if operation in {"descargar-lote", "f931"} else CONTRIBUTOR_PROMPT
         if operation == "descargar-lote":
             prompt += "\n\n" + _UNVERIFIED_KEY_HELP
         await self._send(
@@ -592,9 +595,13 @@ class PortalIvaFlow:
                 send=sender(adapter, chat_id, thread_id),
                 submit=lambda selection: self._submit_single_period(adapter, message, state, key, selection))
             return True
-        if state.operation in ("descargar-lote", "f931") and state.stage == "batch_clients" and (message.text or "").strip().casefold() == "listo":
+        batch = state.operation in {"descargar-lote", "f931"}
+        if await consume_selection_command(self.states, key, message.text,
+                                           sender(adapter, chat_id, thread_id), batch=batch):
+            return True
+        if batch and selection_command(message.text) == "listo":
             if not state.selected_clients:
-                await self._send(adapter, chat_id, "Elegí al menos un contribuyente.", thread_id)
+                await self._send(adapter, chat_id, PICK_AT_LEAST_ONE, thread_id)
                 return True
             state.stage = "f931_period" if state.operation == "f931" else "batch_period"
             await self._send(adapter, chat_id, "Contribuyentes incluidos: "
@@ -611,41 +618,26 @@ class PortalIvaFlow:
         except Exception:
             await self._send(adapter, chat_id, "No pude consultar la base canónica. Probá nuevamente.", thread_id)
             return True
-        offer = ContributorOffer.from_rows(candidates)
+        term = message.text or ""
+        state.candidates = {}
+        rows = include_unavailable(candidates, raw_candidates)
+        for row in rows:
+            if row.get('elegible') is False:
+                reason = await self._ineligible_text(int(row['id']), state.user_id, *self._alcance(state))
+                row['motivo'] = reason
+                if state.operation == "descargar-lote" and len(rows) == 1:
+                    state.excluded_clients[int(row['id'])] = f"{row['nombre']}: {reason}"
+        if self.states.get(key) is not state:
+            return True
+        offer = ContributorOffer.from_rows(rows)
         state.candidates = offer.candidates
-        blocked = [item for item in raw_candidates if not item.get("access_id")]
-        blocked_texts = [f"{item['nombre']}: {await self._ineligible_text(int(item['id']), state.user_id, *self._alcance(state))}"
-                         for item in blocked]
-        if len(raw_candidates) == 1 and blocked and state.operation == "descargar-lote":
-            state.excluded_clients[int(blocked[0]['id'])] = blocked_texts[0]
-        if blocked_texts and offer.status != "empty":
-            await self._send(adapter, chat_id, ("No habilitados para Mis Retenciones:\n" if state.operation == "mis-retenciones"
-                                                else "No habilitados para Mis Comprobantes:\n" if state.operation == "mis-comprobantes"
-                                                else "No habilitados para Libros IVA:\n")
-                             + "\n".join(blocked_texts), thread_id)
-        if offer.status == "empty":
-            empty_text = (
-                "No incluidos:\n" + "\n".join(blocked_texts)
-                if blocked_texts else
-                "No hay un contribuyente con acceso ARCA verificado que coincida. Probá con nombre, CUIT o slug."
-                if state.operation in ("mis-retenciones", "mis-comprobantes", "f931") else
-                "No hay un responsable inscripto habilitado que coincida. Probá con nombre, CUIT o slug. "
-                + _UNVERIFIED_KEY_HELP
-            )
-            await self._send(adapter, chat_id, empty_text, thread_id)
-            if len(re.sub(r"\D", "", message.text or "")) == 11:
-                await self._reject(user_id=user_id, operation=state.operation, key_material=f"unauthorized:{state.nonce}", code="contribuyente_no_autorizado", text="El CUIT solicitado no tenía acceso y representación ARCA autorizados.")
-            return True
-        if offer.status == "single":
+        if offer.single is not None:
             await self._select(adapter, chat_id, thread_id, state, offer.single)
-            return True
-        await self._send(
-            adapter,
-            chat_id,
-            MULTIPLE_CONTRIBUTORS_TEXT,
-            thread_id,
-            self._candidate_keyboard(candidates, state.nonce),
-        )
+        else:
+            await self._send(adapter, chat_id, offer.message, thread_id,
+                             self._candidate_keyboard(rows, state.nonce))
+            if not offer.candidates and len(re.sub(r"\D", "", term)) == 11:
+                await self._reject(user_id=user_id, operation=state.operation, key_material=f"unauthorized:{state.nonce}", code="contribuyente_no_autorizado", text="El CUIT solicitado no tenía acceso y representación ARCA autorizados.")
         return True
 
     async def _submit_batch_period(self, adapter, message, state, key, selection):
@@ -731,11 +723,10 @@ class PortalIvaFlow:
                     thread_id,
                 )
                 return
-            if not any(int(current["id"]) == int(item["id"]) for current in state.selected_clients):
-                state.selected_clients.append(dict(item))
+            feedback = add_contributor(state.selected_clients, item)
             state.excluded_clients.pop(int(item['id']), None)
             state.stage = "batch_clients"
-            await self._send(adapter, chat_id, f"Agregado: {item['nombre']}. Escribí otro nombre/slug o LISTO para continuar.", thread_id)
+            await self._send(adapter, chat_id, f"{feedback}\n{BATCH_PROMPT}", thread_id)
             return
         state.contributor_id = int(item["id"])
         state.slug = str(item["slug"])
