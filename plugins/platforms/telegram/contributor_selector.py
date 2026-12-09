@@ -115,6 +115,7 @@ class ContributorOffer:
         callback_prefix: str,
         nonce: str,
         cancel_text: str,
+        selected_count: int = 0,
         button_factory=None,
         markup_factory=None,
     ) -> InlineKeyboardMarkup:
@@ -130,8 +131,16 @@ class ContributorOffer:
             )]
             for item_id, row in self.candidates.items()
         ]
-        rows.append([button_factory(cancel_text, callback_data=f"{callback_prefix}:cancel:{nonce}")])
+        rows.extend(selection_actions(callback_prefix, nonce, selected_count, cancel_text, button_factory))
         return markup_factory(rows)
+
+
+def selection_actions(prefix, nonce, count, cancel_text=None, button_factory=None):
+    button = button_factory or InlineKeyboardButton
+    rows = [[button(cancel_text or menu_label('✕', 'Cancelar'), callback_data=f'{prefix}:cancel:{nonce}')]]
+    if count:
+        rows.insert(0, [button(menu_label('✅', f'Listo ({count})'), callback_data=f'{prefix}:lc:{nonce}')])
+    return rows
 
 
 def contributor_label(row) -> str:
@@ -271,12 +280,10 @@ class Lote:
             rows.append([InlineKeyboardButton(menu_label('👤', f'Mis clientes ({mios})'), callback_data=f'{prefix}:lm:{n}')])
         if self.filtro:
             rows.append([InlineKeyboardButton(menu_label('✕', 'Quitar filtro'), callback_data=f'{prefix}:lf:{n}')])
-        if self.marcados:
-            rows.append([InlineKeyboardButton(menu_label('✅', f'Listo ({len(self.marcados)})'), callback_data=f'{prefix}:lc:{n}')])
         if cartera and not self.marcados:
             # #199: «todos» es una opción del mismo paso, no una entrada del menú.
             rows.append([InlineKeyboardButton(menu_label('📋', 'Toda la cartera de IIBB'), callback_data=f'{prefix}:cartera')])
-        rows.append([InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'{prefix}:cancel:{n}')])
+        rows.extend(selection_actions(prefix, n, len(self.marcados)))
         return InlineKeyboardMarkup(rows)
 
 

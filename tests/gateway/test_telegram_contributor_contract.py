@@ -187,3 +187,26 @@ def test_apocrifos_batch_requires_period_confirmation_and_sends_each_id_once():
         assert 'ARRAY[71,73]::bigint[]' in flow._write.call_args.args[0]
         assert 'ya hay una revisión en curso' in msg.reply_text.await_args.args[0]
     asyncio.run(scenario())
+
+
+def test_shared_listo_button_advances_portal_without_queuing_and_cannot_be_replayed():
+    from plugins.platforms.telegram.portal_iva_flow import FlowState, PortalIvaFlow
+
+    async def scenario():
+        flow = PortalIvaFlow()
+        adapter = SimpleNamespace(_bot=SimpleNamespace(send_message=AsyncMock()))
+        q = SimpleNamespace(answer=AsyncMock())
+        state = FlowState(user_id='42', nonce='a'*10, stage='batch_clients', operation='descargar-lote')
+        flow.states[flow._key(42, None, '42')] = state
+        flow._write = MagicMock()
+        await flow._select(adapter, 42, None, state, dict(ROWS[0], study_id=1))
+        keyboard = adapter._bot.send_message.await_args.kwargs['reply_markup']
+        done = keyboard.inline_keyboard[0][0]
+        assert done.callback_data == f'pi:lc:{state.nonce}' and 'Listo (1)' in done.text
+        await flow.callback(adapter, q, done.callback_data, 42, None, '42')
+        assert state.stage == 'batch_period'
+        sent = adapter._bot.send_message.await_count
+        await flow.callback(adapter, q, done.callback_data, 42, None, '42')
+        assert adapter._bot.send_message.await_count == sent
+        flow._write.assert_not_called()
+    asyncio.run(scenario())

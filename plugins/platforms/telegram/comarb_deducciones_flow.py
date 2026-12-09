@@ -442,7 +442,8 @@ class ComarbDeduccionesFlow:
         if state.stage == "lote":
             if selection_command(msg.text) == 'listo':
                 text = self._continuar_lote(state)
-                await msg.reply_text(text or PICK_AT_LEAST_ONE)
+                await msg.reply_text(text or PICK_AT_LEAST_ONE,
+                                     reply_markup=self._selection_start_keyboard(state.nonce))
                 return True
             rows = []
             try:
@@ -479,6 +480,7 @@ class ComarbDeduccionesFlow:
             else:
                 await msg.reply_text(offer.message,
                     reply_markup=offer.keyboard(callback_prefix=self.callback_prefix, nonce=state.nonce,
+                                                selected_count=len(state.selected_clients),
                                                 cancel_text=menu_label("✕", "Cancelar")))
             return True
         await propose_period(state, self.callback_prefix, msg.text, prefix=self.callback_prefix,
