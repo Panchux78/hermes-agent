@@ -147,12 +147,18 @@ class FiscalQueryFlow:
 
     async def _select(self, chat_id, key, state, item_id):
         # Revalidate the canonical ARCA relation; retrieve identities, never passwords.
-        rows = await asyncio.to_thread(self.catalog._by_id, item_id, state.user_id)
+        # La cola de CCMA y SCT (#219) acepta el acceso con la regla de Mis Retenciones, que no exige
+        # Responsable Inscripto. Con la regla de Portal IVA, un monotributista quedaba sin acceso y
+        # el pedido no se podía encolar.
+        rows = await asyncio.to_thread(self.catalog._by_id, item_id, state.user_id, 'mis-retenciones')
         if not rows:
             await self.send(chat_id, 'La opción ya no tiene un acceso ARCA válido. Probá otra búsqueda.')
             return False
         if len(rows) != 1:
             await self.send(chat_id, 'No pude resolver un único acceso ARCA. Revisá la representación.')
+            return False
+        if rows[0].get('access_id') is None or rows[0].get('representative_id') is None:
+            await self.send(chat_id, 'La opción ya no tiene un acceso ARCA válido. Probá otra búsqueda.')
             return False
         if self._workflow_menu_state.get(key) is not state:
             return False

@@ -21,7 +21,7 @@ def flow(monkeypatch, tmp_path):
     row = {
         'id': 3, 'nombre': 'Cliente de prueba', 'cuit': '20123456786', 'slug': 'cliente-prueba',
         'study_id': 1, 'relation_id': 31, 'relation_revision': 1,
-        'verified': False, 'representative_id': 3, 'holder_cuit': '20123456786',
+        'verified': False, 'representative_id': 3, 'access_id': 4, 'holder_cuit': '20123456786',
     }
     scope = NS(require_actor=Mock(return_value=None))
     catalog = NS(_search=Mock(return_value=[row]), _by_id=Mock(return_value=[row]),
@@ -77,6 +77,9 @@ async def test_selection_period_queues_private_arca_consultation(flow, action, m
     catalog, adapter, chat, state, table, start_date, end_date, subtype, form, title = encolar.await_args.args
     assert (catalog, adapter, chat, table) == (flow.catalog, flow._adapter, "7", "arca_cuenta")
     assert (state.contributor_id, state.scope_item["representative_id"]) == (3, 3)
+    # #219: el acceso se resuelve con la regla que acepta la cola (la de Mis Retenciones).
+    assert flow.catalog._by_id.call_args.args == (3, "7", "mis-retenciones")
+    assert state.scope_item["access_id"] == 4
     assert (start_date, end_date) == (date(2026, 1, 1), date(2026, 12, 1))
     assert (subtype, form, title) == (action, "anio", action.upper())
     assert not flow._workflow_menu_state
@@ -407,6 +410,19 @@ async def test_old_cancel_cannot_cancel_new_request(flow):
     await flow.callback(flow._adapter,q,f'fq:cancel:{old}','7',None,'7')
     assert flow._workflow_menu_state[('7','7')] is current
     q.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('falta', ['access_id', 'representative_id'])
+async def test_contribuyente_sin_acceso_para_la_cola_no_se_encola(flow, monkeypatch, falta):
+    """#219: sin acceso o sin representante el pedido no se arma; antes fallaba con «No pude confirmar»."""
+    encolar = AsyncMock(return_value=True)
+    monkeypatch.setattr("plugins.platforms.telegram.consultas_arca_cola.encolar_consulta", encolar)
+    await start(flow, "ccma")
+    flow.catalog._by_id.return_value = [{**flow.catalog._by_id.return_value[0], falta: None}]
+    await flow.text(flow._adapter, message("cliente-prueba"))
+    encolar.assert_not_awaited()
+    assert flow.send.await_args.args[1] == 'La opción ya no tiene un acceso ARCA válido. Probá otra búsqueda.'
 
 
 @pytest.mark.asyncio

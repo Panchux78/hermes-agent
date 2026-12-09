@@ -57,7 +57,7 @@ async def test_real_menu_to_canonical_identity_period_and_dispatch(adapter, acti
     row = {
         'id': 3, 'nombre': 'Cliente sintético', 'cuit': '20987654326', 'slug': 'cliente-sintetico',
         'study_id': 1, 'relation_id': 31, 'relation_revision': 1,
-        'verified': False, 'representative_id': 2, 'holder_cuit': '20123456786',
+        'verified': False, 'representative_id': 2, 'access_id': 4, 'holder_cuit': '20123456786',
     }
     flow.catalog._search = Mock(return_value=[row])
     flow.catalog._by_id = Mock(return_value=[row])
