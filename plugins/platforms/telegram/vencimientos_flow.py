@@ -19,6 +19,7 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
 from plugins.platforms.telegram.menu_buttons import aligned_menu_label, menu_label
 from plugins.platforms.telegram.ccma_artifact import nombre_guardado, vencimientos_destino
 from plugins.platforms.telegram import documentos_contabot as documentos
@@ -370,14 +371,18 @@ class VencimientosFlow:
             return False
         if time.monotonic() - state.created_at > self.TTL:
             self.states.pop(key, None); await message.reply_text("La consulta venció. Iniciá una nueva."); return True
+        if getattr(state, "stage", "search") == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
+            return True
         try:
             rows = await asyncio.to_thread(self._search, int(state.user_id), message.text or "")
         except Exception:
             self.states.pop(key, None); await message.reply_text("No pude consultar los vencimientos. Probá nuevamente más tarde."); return True
         offer = ContributorOffer.from_rows(rows)
+        if self.states.get(key) is not state:
+            return True
         state.candidates = offer.candidates
         if offer.status == "empty":
-            await message.reply_text("No encontré un contribuyente autorizado con ese nombre, CUIT o alias.", reply_markup=self._cancel(state.nonce)); return True
+            await message.reply_text(NO_CONTRIBUTORS_TEXT, reply_markup=self._cancel(state.nonce)); return True
         if offer.status == "single":
             self._select_subject(state, offer.single)
             await self._ask_format(message, state, edit=False)

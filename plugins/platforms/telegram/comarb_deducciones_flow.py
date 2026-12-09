@@ -22,7 +22,10 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from plugins.platforms.telegram.contributor_selector import ContributorOffer
+from plugins.platforms.telegram.contributor_selector import (
+    ACCIONES, CONTRIBUTOR_PROMPT, PICK_AT_LEAST_ONE, ContributorOffer,
+    Lote, consume_selection_command, selection_command,
+)
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_credentials import (
     lookup_connection,
@@ -36,7 +39,7 @@ from plugins.platforms.telegram.fiscal_scope import (
     InvalidCuit,
 )
 from plugins.platforms.telegram.menu_buttons import menu_label
-from plugins.platforms.telegram.lote_selector import ACCIONES, Lote, resumen_no_incluidos
+from plugins.platforms.telegram.lote_selector import resumen_no_incluidos
 from plugins.platforms.telegram.accesos_texto import como_cargar
 
 logger = logging.getLogger(__name__)
@@ -225,6 +228,7 @@ class State:
     contributor: dict[str, Any] | None = None
     offer: ContributorOffer | None = None
     lote: Lote | None = None
+    selected_clients: list[dict[str, Any]] = field(default_factory=list)
     periodo: str | None = None
     autorizacion: dict[str, Any] | None = None  # #199: paso de autorización de quien cambia algo en un organismo
     clave: str | None = None
@@ -347,13 +351,13 @@ class ComarbDeduccionesFlow:
                 return await self._abrir_lote(adapter, query, chat_id, key, user_id, nonce)
             if parts[1] == "uno":
                 self.states[key] = State(user_id, nonce, "buscar", "uno")
-                text = "Escribí nombre, CUIT o slug del contribuyente."
+                text = CONTRIBUTOR_PROMPT
             else:
                 self.states[key] = State(user_id, nonce, "periodo", "cartera")
                 text = self.cartera_text + "\n\n" + SPECS[self.callback_prefix].prompt
             await query.answer()
             await adapter._bot.send_message(chat_id=chat_id, text=text,
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{nonce}")]]))
+                reply_markup=self._selection_start_keyboard(nonce))
             return True
         state = self.states.get(key)
         if parts[1] in ACCIONES or parts[1] == "lc":
@@ -379,13 +383,16 @@ class ComarbDeduccionesFlow:
                 return True
             picked = state.offer.pick(int(parts[3]))
             fresh = await asyncio.to_thread(self._scope().by_id, user_id, int(parts[3])) if picked else []
+            if self.states.get(key) is not state or state.stage != "buscar":
+                await query.answer("Esa selección ya no está vigente.")
+                return True
             if len(fresh) != 1:
                 await query.answer()
                 await adapter._bot.send_message(chat_id=chat_id, text=self.rechazos["sin_acceso"], reply_markup=self._back())
                 self.states.pop(key, None)
                 return True
             await query.answer()
-            await self._ask_period(adapter, chat_id, state, fresh[0])
+            await self._chosen_contributor(adapter, chat_id, state, fresh[0])
             return True
         if parts[1] == "stop" and len(parts) == 3 and parts[2].isdigit():
             actor = FiscalScope._telegram_id(user_id)
@@ -402,6 +409,13 @@ class ComarbDeduccionesFlow:
             return True
         await query.answer()
         return True
+
+    def _selection_start_keyboard(self, nonce):
+        return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),
+            callback_data=f"{self.callback_prefix}:cancel:{nonce}")]])
+
+    async def _chosen_contributor(self, adapter, chat_id, state, item):
+        await self._ask_period(adapter, chat_id, state, item)
 
     async def _ask_period(self, adapter, chat_id: Any, state: State, item: dict[str, Any]) -> None:
         state.contributor = item
@@ -422,8 +436,25 @@ class ComarbDeduccionesFlow:
             self.states.pop(key, None)
             await msg.reply_text(f"Pasaron más de 10 minutos: volvé a empezar desde el menú. No se consultó {self.organismo}.")
             return True
+        if state.stage in {"buscar", "lote"} and await consume_selection_command(
+                self.states, key, msg.text, msg.reply_text, batch=state.stage == "lote" or state.modo == "varios"):
+            return True
         if state.stage == "lote":
-            state.lote.filtrar(msg.text)
+            if selection_command(msg.text) == 'listo':
+                text = self._continuar_lote(state)
+                await msg.reply_text(text or PICK_AT_LEAST_ONE)
+                return True
+            rows = []
+            try:
+                search = getattr(self._scope(), 'search', None)
+                rows = await asyncio.to_thread(search, user_id, msg.text) if search else []
+            except InvalidCuit:
+                await msg.reply_text("El CUIT no es válido. Revisalo y escribilo de nuevo.")
+                return True
+            except RuntimeError:
+                # The authorized list still supports the local name and CUIT filter.
+                logger.warning("No se pudo ampliar el filtro de contribuyentes por alias.")
+            state.lote.filtrar(msg.text, (int(row['id']) for row in rows))
             state.created_at = time.monotonic()
             await msg.reply_text(state.lote.texto(self._lote_titulo()), reply_markup=state.lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector))
             return True
@@ -439,15 +470,14 @@ class ComarbDeduccionesFlow:
             except Exception:
                 await msg.reply_text(f"No pude buscar en la base. No se consultó {self.organismo}.")
                 return True
+            if self.states.get(key) is not state:
+                return True
             offer = ContributorOffer.from_rows(rows)
-            if offer.status == "empty":
-                self.states.pop(key, None)
-                await msg.reply_text(self.rechazos["sin_acceso"], reply_markup=self._back())
-            elif offer.status == "single":
-                await self._ask_period(adapter, msg.chat_id, state, offer.single)
+            state.offer = offer
+            if offer.single is not None:
+                await self._chosen_contributor(adapter, msg.chat_id, state, offer.single)
             else:
-                state.offer = offer
-                await msg.reply_text("Hay más de un contribuyente con ese dato. Elegí uno:",
+                await msg.reply_text(offer.message,
                     reply_markup=offer.keyboard(callback_prefix=self.callback_prefix, nonce=state.nonce,
                                                 cancel_text=menu_label("✕", "Cancelar")))
             return True
@@ -545,7 +575,7 @@ class ComarbDeduccionesFlow:
             await adapter._bot.send_message(chat_id=chat_id, text=f"No pude leer tus clientes en la base. No se consultó {self.organismo}.")
             return True
         await query.answer()
-        if not lote.elegibles:
+        if not lote.items:
             await adapter._bot.send_message(chat_id=chat_id, text="No tenés clientes para elegir en esta función. No se consultó ningún organismo.", reply_markup=self._back())
             return True
         state = State(user_id, nonce, "lote", "lote", lote=lote)
@@ -554,23 +584,21 @@ class ComarbDeduccionesFlow:
         return True
 
     async def _lote_toque(self, adapter, query, chat_id, state, parts):
-        if not state or state.stage != "lote" or len(parts) < 3 or parts[2] != state.nonce:
+        if not state or state.stage != "lote" or time.monotonic() - state.created_at > _STATE_TTL_SECONDS or len(parts) < 3 or parts[2] != state.nonce:
             await query.answer("Esa lista ya no está vigente. Volvé a empezar desde el menú.")
             return True
         state.created_at = time.monotonic()
         if parts[1] == "lc":
-            if not state.lote.elegidos:
-                await query.answer("Tildá al menos un cliente.")
+            text = self._continuar_lote(state)
+            if text is None:
+                await query.answer(PICK_AT_LEAST_ONE)
                 return True
             await query.answer()
-            state.stage = "periodo"
             try:
                 await query.edit_message_reply_markup(reply_markup=None)
             except Exception:
                 pass
-            nombres = ", ".join(i["nombre"] for i in state.lote.elegidos[:5]) + (" y otros" if len(state.lote.elegidos) > 5 else "")
-            await adapter._bot.send_message(chat_id=chat_id,
-                text=f"{len(state.lote.elegidos)} clientes tildados: {nombres}.\n" + SPECS[self.callback_prefix].prompt,
+            await adapter._bot.send_message(chat_id=chat_id, text=text,
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
             return True
         aviso = state.lote.accion(ACCIONES[parts[1]], parts[3] if len(parts) > 3 else None)
@@ -580,6 +608,15 @@ class ComarbDeduccionesFlow:
         except Exception:
             pass
         return True
+
+    def _continuar_lote(self, state):
+        if not state.lote.elegidos:
+            return None
+        state.stage = "periodo"
+        nombres = ", ".join(i["nombre"] for i in state.lote.elegidos[:5])
+        if len(state.lote.elegidos) > 5:
+            nombres += " y otros"
+        return f"{len(state.lote.elegidos)} contribuyentes elegidos: {nombres}.\n" + SPECS[self.callback_prefix].prompt
 
     async def _aviso_cancelar(self, actor: int, jid: int) -> str:
         """#191 (prueba de Pancho, lectura 614): cancelar como en la industria (AWS Batch CancelJob/TerminateJob,

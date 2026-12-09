@@ -16,6 +16,7 @@ from plugins.platforms.telegram.comarb_deducciones_flow import (
 )
 from plugins.platforms.telegram.period_input import SPECS, parse_period, propose_period, route_period_callback, sender
 
+from plugins.platforms.telegram.contributor_selector import CONTRIBUTOR_PROMPT
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import ACCOUNT_NOT_LINKED_MESSAGE, AccountNotLinked, FiscalScope
 from plugins.platforms.telegram.menu_buttons import menu_label
@@ -79,7 +80,7 @@ class ComarbPresentadasFlow(ComarbDeduccionesFlow):
             self.states[key] = state
             await query.answer()
             await adapter._bot.send_message(chat_id=chat_id,
-                text=TITLE+'\nEscribí nombre, CUIT o slug del contribuyente.',
+                text=TITLE+'\n'+CONTRIBUTOR_PROMPT,
                 reply_markup=self._cancel_keyboard(state))
             return True
         state = self.states.get(key)

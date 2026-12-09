@@ -17,6 +17,7 @@ import time
 from pathlib import Path as _Path
 from typing import Dict, Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from plugins.platforms.telegram.contributor_selector import consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.fiscal_execution import freeze_credentials, terminate_owned_group
 from plugins.platforms.telegram.fiscal_runtime import browser_environment, excel_library_path, require_fiscal_runtime, unavailable_message
@@ -26,7 +27,6 @@ from plugins.platforms.telegram.fiscal_interaction import communicate as interac
 from plugins.platforms.telegram import documentos_contabot as documentos
 from plugins.platforms.telegram.contributor_selector import (
     CONTRIBUTOR_PROMPT,
-    MULTIPLE_CONTRIBUTORS_TEXT,
     ContributorOffer,
 )
 
@@ -713,6 +713,9 @@ class FiscalQueryFlow:
             await self.send(chat_id, 'La consulta ya está en ejecución.')
             return True
         if state.stage == 'client':
+            if await consume_selection_command(self._workflow_menu_state, state_key, text,
+                                               lambda body: self.send(chat_id, body)):
+                return True
             if not text:
                 await self.send(chat_id, CONTRIBUTOR_PROMPT)
                 return True
@@ -722,17 +725,11 @@ class FiscalQueryFlow:
                     return True
                 offer = ContributorOffer.from_rows(rows)
                 state.candidates = offer.candidates
-                if offer.status == "empty":
-                    await self.send(chat_id, 'No hay un contribuyente ARCA activo con acceso y representación válidos que coincida. Probá con nombre, CUIT o slug.')
-                elif offer.status == "single":
+                if offer.single is not None:
                     if await self._select(chat_id, state_key, state, int(offer.single['id'])):
                         await self._request_period(chat_id, state)
                 else:
-                    await self._send_panel(
-                        chat_id,
-                        MULTIPLE_CONTRIBUTORS_TEXT,
-                        self._candidate_keyboard(state, rows),
-                    )
+                    await self._send_panel(chat_id, offer.message, self._candidate_keyboard(state, rows))
             except InvalidCuit:
                 await self.send(chat_id, 'El CUIT ingresado no es válido.')
             except Exception:

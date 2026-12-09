@@ -26,6 +26,7 @@ from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
+from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.pdf_xlsx_flow import PdfXlsxFlow
 
@@ -274,6 +275,8 @@ class CruceIvaMesesFlow:
             await message.reply_text("Esperaba los PDF como documentos. Mandalos adjuntos o tocá «Cruzar».",
                                      reply_markup=self._plan_keyboard(state))
             return True
+        if state.stage == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
+            return True
         if state.stage == "search":
             try:
                 rows = await asyncio.to_thread(CruceIvaFlow._search, int(state.user_id), message.text or "")
@@ -282,14 +285,16 @@ class CruceIvaMesesFlow:
                 await message.reply_text("No pude buscar el cliente. Volvé a intentarlo en unos minutos.",
                                          reply_markup=self._cancel(state.nonce))
                 return True
+            if self.states.get(key) is not state:
+                return True
+            state.candidates = offer.candidates
             if offer.status == "empty":
-                await message.reply_text("No encontré un cliente autorizado con ese nombre, CUIT o alias.",
+                await message.reply_text(NO_CONTRIBUTORS_TEXT,
                                          reply_markup=self._cancel(state.nonce))
             elif offer.status == "single":
                 self._chosen(state, offer.single)
                 await message.reply_text(self._range_prompt(state), reply_markup=self._cancel(state.nonce))
             else:
-                state.candidates = offer.candidates
                 await message.reply_text(MULTIPLE_CONTRIBUTORS_TEXT, reply_markup=offer.keyboard(
                     callback_prefix=PREFIX, nonce=state.nonce, cancel_text=menu_label("✕", "Cancelar")))
             return True

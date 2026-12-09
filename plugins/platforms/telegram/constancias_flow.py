@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from plugins.platforms.telegram.contributor_selector import ContributorOffer, CONTRIBUTOR_PROMPT, MULTIPLE_CONTRIBUTORS_TEXT
+from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
 from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
@@ -578,14 +579,19 @@ class ConstanciasFlow:
             await self._start(adapter, state, key, progress, message.chat_id,
                               getattr(message, "message_thread_id", None))
             return True
+        if state.stage == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
+            return True
         try:
             rows = await asyncio.to_thread(self._search, int(state.user_id), message.text or "")
             offer = ContributorOffer.from_rows(rows)
         except Exception:
             await message.reply_text("No pude buscar el contribuyente. Reintentá en unos minutos.")
             return True
+        if self.states.get(key) is not state:
+            return True
+        state.candidates = offer.candidates
         if offer.status == "empty":
-            await message.reply_text("No encontré un contribuyente autorizado con ese nombre, CUIT o alias.", reply_markup=self._cancel_keyboard(state.nonce))
+            await message.reply_text(NO_CONTRIBUTORS_TEXT, reply_markup=self._cancel_keyboard(state.nonce))
             return True
         if offer.status == "single":
             candidate = offer.single
@@ -596,6 +602,5 @@ class ConstanciasFlow:
             progress = await message.reply_text("Iniciando consulta…")
             await self._start(adapter, state, key, progress, message.chat_id, getattr(message, "message_thread_id", None))
             return True
-        state.candidates = offer.candidates
         await message.reply_text(MULTIPLE_CONTRIBUTORS_TEXT, reply_markup=self._candidate_keyboard(rows, state.nonce))
         return True

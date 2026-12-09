@@ -177,7 +177,7 @@ def test_batch_remembers_named_exclusion_in_selection_and_final_summary():
         flow._search = lambda _term,_actor: [_scope_item(id=2,nombre="Dos",access_id=None)]
         flow._iva_reason = lambda _item,_actor: "diferencia_iva"
         await flow.text(adapter,_message("Dos"))
-        assert "Dos:" in adapter._bot.send_message.await_args.kwargs['text']
+        assert "Dos —" in adapter._bot.send_message.await_args.kwargs['text']
         await flow._select(adapter,"10",None,state,_scope_item())
         await flow.text(adapter,_message("LISTO"))
         summary = adapter._bot.send_message.await_args.kwargs['text']
@@ -1278,7 +1278,7 @@ def test_batch_selects_multiple_contributors_then_queues_range(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_batch_search_hides_candidates_without_verified_access():
+def test_batch_search_shows_ineligible_candidate_without_selecting_the_homonym():
     async def scenario():
         flow = PortalIvaFlow()
         adapter = FakeAdapter()
@@ -1290,7 +1290,12 @@ def test_batch_search_hides_candidates_without_verified_access():
         ]
         assert await flow.text(adapter, _message("cliente"))
         assert set(state.candidates) == {1}
-        assert state.selected_clients[0]["id"] == 1
+        assert not state.selected_clients
+        reply = adapter._bot.send_message.await_args.kwargs
+        assert "Sin verificar" in reply["text"]
+        buttons = [b.callback_data for row in reply["reply_markup"].inline_keyboard for b in row]
+        assert f"pi:select:{state.nonce}:1" in buttons
+        assert f"pi:select:{state.nonce}:2" not in buttons
 
     asyncio.run(scenario())
 

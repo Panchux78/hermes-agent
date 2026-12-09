@@ -6838,6 +6838,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 from plugins.platforms.telegram.consultas_arca_cola import respuesta_captcha
                 if await respuesta_captcha(iva_flow, msg):
                     return
+            from plugins.platforms.telegram.contributor_selector import route_active_selection
+            if await route_active_selection(self, msg, update_id=getattr(update, 'update_id', None)):
+                return
             meses_flow = getattr(self, '_cruce_iva_meses_flow', None)
             if meses_flow is not None and await meses_flow.text(self, msg):
                 return

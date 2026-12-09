@@ -102,6 +102,14 @@ class FiscalScope:
         normalized = validate_search_term(term)
         return self._resolve(actor, _literal(normalized), "NULL")
 
+    def visible(self, telegram_id: Any, term: str) -> list[dict[str, Any]]:
+        actor = self._telegram_id(telegram_id)
+        value = _literal(validate_search_term(term))
+        return self.query(
+            "SELECT row_to_json(s)::text FROM console.fn_comarb_deducciones_buscar_telegram("
+            f"{actor},{value},NULL) s;"
+        )
+
     def by_id(self, telegram_id: Any, contributor_id: int) -> list[dict[str, Any]]:
         actor = self._telegram_id(telegram_id)
         if type(contributor_id) is not int or contributor_id <= 0:

@@ -20,12 +20,12 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from plugins.platforms.telegram.contributor_selector import consume_selection_command, include_unavailable
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.bot_run_history import BotRunHistory, RunHandle
 from plugins.platforms.telegram.documentos_contabot import CODIGO_CUOTA, archivo_guardado, mensaje_si_cuota
 from plugins.platforms.telegram.contributor_selector import (
     CONTRIBUTOR_PROMPT,
-    MULTIPLE_CONTRIBUTORS_TEXT,
     ContributorOffer,
 )
 from plugins.platforms.telegram.fiscal_scope import (
@@ -149,7 +149,9 @@ class AgipDdjjFlow:
         return FiscalScope(self._query, _AGIP_CLAVE_CIUDAD_ENTITY)
 
     def _search(self, term: str, telegram_id: Any) -> list[dict[str, Any]]:
-        return self._scope().search(telegram_id, term)
+        scope = self._scope()
+        return include_unavailable(scope.search(telegram_id, term), scope.visible(telegram_id, term),
+                                   "Revisá la representación y la Clave Ciudad en Mis claves.")
 
     async def _send(self, adapter, chat_id, text: str, keyboard=None, thread_id=None):
         kwargs = {"chat_id": chat_id, "text": text, "reply_markup": keyboard}
@@ -412,25 +414,28 @@ class AgipDdjjFlow:
                 send=sender(adapter, chat_id, thread_id),
                 submit=lambda selection: self._submit_period(adapter, message, state, key, selection))
             return True
+        if state.stage == "contributor" and await consume_selection_command(self.states, key, message.text,
+                lambda text: self._send(adapter, chat_id, text, thread_id=thread_id)):
+            return True
         try:
-            candidates = self._search(message.text, user_id)
+            candidates = await asyncio.to_thread(self._search, message.text, user_id)
         except InvalidCuit:
             await self._send(adapter, chat_id, "El CUIT ingresado no es válido.", thread_id=thread_id)
             return True
+        if self.states.get(key) is not state:
+            return True
         offer = ContributorOffer.from_rows(candidates)
         state.candidates = offer.candidates
-        if offer.status == "empty":
-            await self._send(adapter, chat_id, "No hay un contribuyente AGIP activo con una única Clave Ciudad válida que coincida. Probá con nombre, CUIT o slug.", thread_id=thread_id)
+        if not offer.candidates:
             if len(re.sub(r"\D", "", message.text or "")) == 11:
                 await self._reject(user_id=user_id, key_material=f"unauthorized:{state.nonce}", code="contribuyente_no_autorizado", text="El CUIT solicitado no tenía una única Clave Ciudad y representación autorizadas.")
-            return True
         if offer.status == "single":
             await self._select(adapter, chat_id, thread_id, user_id, state, offer.single)
             return True
         await self._send(
             adapter,
             chat_id,
-            MULTIPLE_CONTRIBUTORS_TEXT,
+            offer.message,
             self._candidate_keyboard(candidates, state.nonce),
             thread_id,
         )
