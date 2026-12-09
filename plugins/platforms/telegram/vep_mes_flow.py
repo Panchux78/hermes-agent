@@ -85,8 +85,15 @@ class VepMesFlow:
         try:
             if accion=='start':
                 await self.menu(msg,s,actor)
-            elif accion in ('mes','buscar','dia'):
-                prompt={'mes':'Mes a consultar (AAAA-MM)','buscar':'Nombre del cliente','dia':'Día del mes (1 a 31)'}[accion]
+            elif accion=='mes' or accion.startswith('mes:'):
+                meses=await self.operar(actor,'meses')
+                if accion[4:] in meses:
+                    s['mes']=accion[4:]
+                    await self.menu(msg,s,actor)
+                else:
+                    await msg.reply_text('Elegí el mes de la agenda.',reply_markup=botones([(m,'mes:'+m) for m in meses]))
+            elif accion in ('buscar','dia'):
+                prompt={'buscar':'Nombre del cliente','dia':'Día del mes (1 a 31)'}[accion]
                 entrada=await msg.reply_text(prompt,reply_markup=ForceReply(selective=True))
                 s.update(campo=accion,prompt=entrada.message_id)
             elif accion=='cartera' or re.fullmatch(r'cliente:\d+',accion):
@@ -127,10 +134,7 @@ class VepMesFlow:
         valor=(msg.text or '').strip()
         campo=s.pop('campo')
         try:
-            if campo=='mes' and re.fullmatch(r'[1-9]\d{3}-(0[1-9]|1[0-2])',valor):
-                s['mes']=valor
-                await self.menu(msg,s,actor)
-            elif campo=='dia' and re.fullmatch(r'\d{1,2}',valor) and 1<=int(valor)<=31 and 'config' in s:
+            if campo=='dia' and re.fullmatch(r'\d{1,2}',valor) and 1<=int(valor)<=31 and 'config' in s:
                 s['config']['dia']=int(valor)
                 await self.config(msg,s)
             elif campo=='buscar' and valor:

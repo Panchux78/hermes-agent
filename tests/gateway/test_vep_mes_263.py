@@ -23,3 +23,23 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         assert libro.sheetnames==['Del mes','Deuda anterior','Por verificar']
         assert libro['Por verificar']['A2'].value=='Cliente sintético'
         assert operar.await_args_list[0].kwargs['cliente'] is None
+
+    async def test_selector_dos_meses(self):
+        flow=VepMesFlow()
+        msg=SimpleNamespace(chat=SimpleNamespace(type='private',id=123),reply_text=AsyncMock())
+        query=SimpleNamespace(message=msg,from_user=SimpleNamespace(id=123),answer=AsyncMock())
+        flow.operar=AsyncMock(return_value=['2026-12','2027-01'])
+        for accion in ('vm:mes','vm:mes:2028-01'):
+            await flow.callback(query,accion)
+            botones=msg.reply_text.await_args.kwargs['reply_markup'].inline_keyboard
+            self.assertEqual([b[0].callback_data for b in botones],['vm:mes:2026-12','vm:mes:2027-01'])
+
+    async def test_aviso_entregado_una_vez(self):
+        from unittest.mock import Mock
+        from plugins.platforms.telegram.consultas_arca_cola import actualizar
+        flow=SimpleNamespace(_write_query=Mock(side_effect=[[{'mes':'2026-12'}],[{'ok':True}],[]]),_send=AsyncMock())
+        for _ in range(2):
+            await actualizar(flow,None,4263,55,'vep_mes')
+        flow._send.assert_awaited_once()
+        self.assertIn('VEP del mes',flow._send.await_args.args[2])
+        self.assertEqual(flow._send.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data,'vm:ver:55:0')
