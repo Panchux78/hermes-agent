@@ -380,8 +380,8 @@ async def test_multiple_candidates_require_current_offered_selection(flow, monke
     monkeypatch.setattr(fiscal_module, 'InlineKeyboardButton', lambda text, callback_data: NS(text=text, callback_data=callback_data))
     monkeypatch.setattr(fiscal_module, 'InlineKeyboardMarkup', lambda rows: NS(inline_keyboard=rows))
     flow.catalog._search.return_value = [
-        {'id': 3, 'nombre': 'Uno', 'cuit': '20123456786', 'slug': 'uno'},
-        {'id': 4, 'nombre': 'Dos', 'cuit': '20222222223', 'slug': 'dos'}]
+        {'id': 3, 'nombre': 'Uno', 'cuit': '20123456786', 'slug': 'uno', 'representative_id': 3, 'access_id': 4},
+        {'id': 4, 'nombre': 'Dos', 'cuit': '20222222223', 'slug': 'dos', 'representative_id': 4, 'access_id': 5}]
     flow._resolve_sct_credential_line = AsyncMock(return_value=(3, 'a'*64))
     await start(flow, 'sct')
     await flow.text(flow._adapter, message('empresa'))

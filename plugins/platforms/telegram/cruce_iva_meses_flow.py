@@ -21,12 +21,12 @@ import uuid
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from plugins.platforms.telegram.contributor_selector import CONTRIBUTOR_PROMPT, MULTIPLE_CONTRIBUTORS_TEXT, ContributorOffer
+from plugins.platforms.telegram.contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer
 from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
-from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
+from plugins.platforms.telegram.contributor_selector import consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.pdf_xlsx_flow import PdfXlsxFlow
 
@@ -288,14 +288,11 @@ class CruceIvaMesesFlow:
             if self.states.get(key) is not state:
                 return True
             state.candidates = offer.candidates
-            if offer.status == "empty":
-                await message.reply_text(NO_CONTRIBUTORS_TEXT,
-                                         reply_markup=self._cancel(state.nonce))
-            elif offer.status == "single":
+            if offer.single is not None:
                 self._chosen(state, offer.single)
                 await message.reply_text(self._range_prompt(state), reply_markup=self._cancel(state.nonce))
             else:
-                await message.reply_text(MULTIPLE_CONTRIBUTORS_TEXT, reply_markup=offer.keyboard(
+                await message.reply_text(offer.message, reply_markup=offer.keyboard(
                     callback_prefix=PREFIX, nonce=state.nonce, cancel_text=menu_label("✕", "Cancelar")))
             return True
         match = RANGE.match(message.text or "")

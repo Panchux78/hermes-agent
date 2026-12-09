@@ -13,9 +13,9 @@ import uuid
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from plugins.platforms.telegram.contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer, MULTIPLE_CONTRIBUTORS_TEXT
+from plugins.platforms.telegram.contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
-from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
+from plugins.platforms.telegram.contributor_selector import consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.period_input import SPECS, period_callback, propose_period
 from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
@@ -237,14 +237,13 @@ class ConciliacionMayorFlow:
             rows = await asyncio.to_thread(self._search, int(state.user), raw)
             offer = ContributorOffer.from_rows(rows)
             state.candidates = offer.candidates
-            if offer.status == 'empty':
-                await self._say(message, state, NO_CONTRIBUTORS_TEXT)
-            elif offer.status == 'multiple':
-                await message.reply_text(MULTIPLE_CONTRIBUTORS_TEXT, reply_markup=offer.keyboard(callback_prefix='cm', nonce=state.nonce, cancel_text=menu_label('✕','Cancelar')))
-            else:
+            if offer.single is not None:
                 state.candidate, state.stage = offer.single, 'period'
                 state.created_at = time.monotonic()
                 await self._say(message, state, f'{state.candidate["nombre"]}\n'+SPECS['conciliacion-mayor'].prompt)
+            else:
+                await message.reply_text(offer.message, reply_markup=offer.keyboard(
+                    callback_prefix='cm', nonce=state.nonce, cancel_text=menu_label('✕', 'Cancelar')))
         elif state.stage == 'period':
             async def submit(selection):
                 start, end = selection.dates()

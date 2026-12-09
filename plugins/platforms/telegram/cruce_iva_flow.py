@@ -21,12 +21,11 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from plugins.platforms.telegram.contributor_selector import (
     CONTRIBUTOR_PROMPT,
-    MULTIPLE_CONTRIBUTORS_TEXT,
     ContributorOffer,
 )
 from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
-from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
+from plugins.platforms.telegram.contributor_selector import consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.pdf_xlsx_flow import PdfXlsxFlow
 
@@ -586,11 +585,7 @@ class CruceIvaFlow:
         if self.states.get(key) is not state:
             return True
         state.candidates = offer.candidates
-        if offer.status == "empty":
-            await message.reply_text(NO_CONTRIBUTORS_TEXT,
-                                     reply_markup=self._cancel_keyboard(state.nonce))
-            return True
-        if offer.status == "single":
+        if offer.single is not None:
             candidate = offer.single
             state.contributor_id = self._number(candidate["id"])
             state.contributor_name = str(candidate["nombre"])
@@ -598,7 +593,7 @@ class CruceIvaFlow:
             await message.reply_text(self._source_text(state), reply_markup=self._source_keyboard(state.nonce))
             return True
         await message.reply_text(
-            MULTIPLE_CONTRIBUTORS_TEXT,
+            offer.message,
             reply_markup=offer.keyboard(callback_prefix="cx", nonce=state.nonce,
                                         cancel_text=menu_label("✕", "Cancelar")))
         return True

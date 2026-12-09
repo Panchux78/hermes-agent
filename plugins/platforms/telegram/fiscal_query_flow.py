@@ -17,7 +17,7 @@ import time
 from pathlib import Path as _Path
 from typing import Dict, Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
-from plugins.platforms.telegram.contributor_selector import consume_selection_command
+from plugins.platforms.telegram.contributor_selector import consume_selection_command, include_unavailable
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.fiscal_execution import freeze_credentials, terminate_owned_group
 from plugins.platforms.telegram.fiscal_runtime import browser_environment, excel_library_path, require_fiscal_runtime, unavailable_message
@@ -720,9 +720,13 @@ class FiscalQueryFlow:
                 await self.send(chat_id, CONTRIBUTOR_PROMPT)
                 return True
             try:
-                rows = await asyncio.to_thread(self.catalog._search, text, state.user_id)
+                rows = await asyncio.to_thread(self.catalog._search, text, state.user_id, 'mis-retenciones')
                 if self._workflow_menu_state.get(state_key) is not state:
                     return True
+                eligible = [row for row in rows if row.get('elegible') is not False
+                            and row.get('access_id') is not None and row.get('representative_id') is not None]
+                rows = include_unavailable(eligible, rows,
+                    'Revisá el acceso ARCA verificado y la representación en Mis claves.')
                 offer = ContributorOffer.from_rows(rows)
                 state.candidates = offer.candidates
                 if offer.single is not None:

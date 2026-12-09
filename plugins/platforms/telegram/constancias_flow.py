@@ -16,8 +16,8 @@ from urllib.parse import urlparse
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from plugins.platforms.telegram.contributor_selector import ContributorOffer, CONTRIBUTOR_PROMPT, MULTIPLE_CONTRIBUTORS_TEXT
-from plugins.platforms.telegram.contributor_selector import consume_selection_command, NO_CONTRIBUTORS_TEXT
+from plugins.platforms.telegram.contributor_selector import ContributorOffer, CONTRIBUTOR_PROMPT
+from plugins.platforms.telegram.contributor_selector import consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
 from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
@@ -590,10 +590,7 @@ class ConstanciasFlow:
         if self.states.get(key) is not state:
             return True
         state.candidates = offer.candidates
-        if offer.status == "empty":
-            await message.reply_text(NO_CONTRIBUTORS_TEXT, reply_markup=self._cancel_keyboard(state.nonce))
-            return True
-        if offer.status == "single":
+        if offer.single is not None:
             candidate = offer.single
             state.study_id = self._number(candidate["study_id"])
             state.contributor_id = self._number(candidate["id"])
@@ -602,5 +599,5 @@ class ConstanciasFlow:
             progress = await message.reply_text("Iniciando consulta…")
             await self._start(adapter, state, key, progress, message.chat_id, getattr(message, "message_thread_id", None))
             return True
-        await message.reply_text(MULTIPLE_CONTRIBUTORS_TEXT, reply_markup=self._candidate_keyboard(rows, state.nonce))
+        await message.reply_text(offer.message, reply_markup=self._candidate_keyboard(rows, state.nonce))
         return True
