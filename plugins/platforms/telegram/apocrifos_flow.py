@@ -8,7 +8,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, _STATE_TTL_SECONDS
 from plugins.platforms.telegram.contributor_selector import (
-    BATCH_PROMPT, CONTRIBUTOR_PROMPT, MAXIMO, PICK_AT_LEAST_ONE, add_contributor, selection_command,
+    BATCH_PROMPT, CONTRIBUTOR_PROMPT, MAXIMO, PICK_AT_LEAST_ONE, add_contributor, selection_actions, selection_command,
 )
 from plugins.platforms.telegram.period_input import SPECS
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
@@ -60,6 +60,16 @@ class ApocrifosFlow(ComarbDeduccionesFlow):
             await query.answer()
             await adapter._bot.send_message(chat_id=chat_id, text=BATCH_PROMPT, reply_markup=self._cancel(state))
             return True
+        if action == 'lc':
+            key = self._key(chat_id, thread_id, user_id)
+            state = self.states.get(key)
+            if (not state or state.stage != 'buscar' or state.modo != 'varios'
+                    or data != f'apo:lc:{state.nonce}' or time.monotonic() - state.created_at > _STATE_TTL_SECONDS):
+                await query.answer('Esa selección ya no está vigente.')
+                return True
+            await query.answer()
+            await self._finish_clients(state, lambda text, **kw: adapter._bot.send_message(chat_id=chat_id, text=text, **kw))
+            return True
         if action not in {'uno', 'cancel', 'select', 'period'}:
             await query.answer('Volvé a abrir Proveedores apócrifos desde el menú de ARCA.')
             return True
@@ -82,22 +92,26 @@ class ApocrifosFlow(ComarbDeduccionesFlow):
         else:
             feedback = add_contributor(state.selected_clients, item)
         state.offer = None
-        await adapter._bot.send_message(chat_id=chat_id, text=f'{feedback}\n{BATCH_PROMPT}', reply_markup=self._cancel(state))
+        await adapter._bot.send_message(chat_id=chat_id, text=f'{feedback}\n{BATCH_PROMPT}',
+            reply_markup=InlineKeyboardMarkup(selection_actions('apo', state.nonce, len(state.selected_clients))))
 
     async def text(self, adapter, msg, *, update_id=None):
         state = self.states.get(self._key(msg.chat_id, getattr(msg, 'message_thread_id', None), str(msg.from_user.id)))
         if (state and state.stage == 'buscar' and state.modo == 'varios' and selection_command(msg.text) == 'listo'
                 and time.monotonic() - state.created_at <= _STATE_TTL_SECONDS):
-            if not state.selected_clients:
-                await msg.reply_text(PICK_AT_LEAST_ONE)
-                return True
-            state.stage, state.offer = 'periodo', None
-            await msg.reply_text(f'{len(state.selected_clients)} contribuyentes elegidos.\n' + SPECS['apo'].prompt,
-                                 reply_markup=self._cancel(state))
+            await self._finish_clients(state, msg.reply_text)
             return True
         if state is not None and state.stage == 'periodo' and getattr(state, 'period_candidate', None) is None:
             state.apoc_entrada = f'update:{update_id}/mensaje:{getattr(msg, "message_id", None)}'
         return await super().text(adapter, msg)
+
+    async def _finish_clients(self, state, send):
+        if not state.selected_clients:
+            await send(PICK_AT_LEAST_ONE)
+            return
+        state.stage, state.offer = 'periodo', None
+        await send(f'{len(state.selected_clients)} contribuyentes elegidos.\n' + SPECS['apo'].prompt,
+                   reply_markup=self._cancel(state))
 
     async def _submit_period(self, adapter, msg, state, key, selection):
         if self.states.get(key) is not state:

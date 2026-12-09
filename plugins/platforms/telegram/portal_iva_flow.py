@@ -31,7 +31,7 @@ from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.bot_run_history import BotRunHistory, RunHandle
 from plugins.platforms.telegram.documentos_contabot import CODIGO_CUOTA, archivo_guardado, mensaje_si_cuota
 from plugins.platforms.telegram.contributor_selector import (
-    BATCH_PROMPT, PICK_AT_LEAST_ONE, add_contributor, consume_selection_command, include_unavailable, selection_command,
+    BATCH_PROMPT, PICK_AT_LEAST_ONE, add_contributor, consume_selection_command, include_unavailable, selection_actions, selection_command,
     CONTRIBUTOR_PROMPT,
     ContributorOffer,
 )
@@ -483,6 +483,16 @@ class PortalIvaFlow:
         if cola_cancelar:
             from plugins.platforms.telegram.consultas_arca_cola import cancelar
             return await cancelar(self, query, chat_id, user_id, int(cola_cancelar.group(2)), cola_cancelar.group(1))
+        done = re.fullmatch(r"pi:lc:([0-9a-f]{10})", data)
+        if done:
+            state = self.states.get(key)
+            if (not state or state.nonce != done.group(1) or state.stage not in {"client", "batch_clients"}
+                    or state.operation not in {"descargar-lote", "f931"} or time.monotonic() - state.created_at > 600):
+                await query.answer("Esa selección ya no está vigente.")
+                return True
+            await query.answer()
+            await self._finish_clients(state, sender(adapter, chat_id, thread_id))
+            return True
         cancel = re.fullmatch(r"pi:cancel:([0-9a-f]{10})", data)
         if cancel:
             state = self.states.get(key)
@@ -600,14 +610,7 @@ class PortalIvaFlow:
                                            sender(adapter, chat_id, thread_id), batch=batch):
             return True
         if batch and selection_command(message.text) == "listo":
-            if not state.selected_clients:
-                await self._send(adapter, chat_id, PICK_AT_LEAST_ONE, thread_id)
-                return True
-            state.stage = "f931_period" if state.operation == "f931" else "batch_period"
-            await self._send(adapter, chat_id, "Contribuyentes incluidos: "
-                             + ", ".join(item['nombre'] for item in state.selected_clients)
-                             + self._excluded_summary(state)
-                             + "\n" + SPECS[state.operation].prompt, thread_id)
+            await self._finish_clients(state, sender(adapter, chat_id, thread_id))
             return True
         try:
             raw_candidates = await asyncio.to_thread(self._search, message.text or "", state.user_id, *self._alcance(state))
@@ -635,10 +638,22 @@ class PortalIvaFlow:
             await self._select(adapter, chat_id, thread_id, state, offer.single)
         else:
             await self._send(adapter, chat_id, offer.message, thread_id,
-                             self._candidate_keyboard(rows, state.nonce))
+                             offer.keyboard(callback_prefix="pi", nonce=state.nonce,
+                                            cancel_text=menu_label("✕", "Cancelar"),
+                                            selected_count=len(state.selected_clients),
+                                            button_factory=InlineKeyboardButton, markup_factory=InlineKeyboardMarkup))
             if not offer.candidates and len(re.sub(r"\D", "", term)) == 11:
                 await self._reject(user_id=user_id, operation=state.operation, key_material=f"unauthorized:{state.nonce}", code="contribuyente_no_autorizado", text="El CUIT solicitado no tenía acceso y representación ARCA autorizados.")
         return True
+
+    async def _finish_clients(self, state, send):
+        if not state.selected_clients:
+            await send(PICK_AT_LEAST_ONE)
+            return
+        state.stage = "f931_period" if state.operation == "f931" else "batch_period"
+        state.candidates = {}
+        await send("Contribuyentes incluidos: " + ", ".join(item['nombre'] for item in state.selected_clients)
+                   + self._excluded_summary(state) + "\n" + SPECS[state.operation].prompt)
 
     async def _submit_batch_period(self, adapter, message, state, key, selection):
         chat_id, thread_id = message.chat_id, getattr(message, "message_thread_id", None)
@@ -726,7 +741,9 @@ class PortalIvaFlow:
             feedback = add_contributor(state.selected_clients, item)
             state.excluded_clients.pop(int(item['id']), None)
             state.stage = "batch_clients"
-            await self._send(adapter, chat_id, f"{feedback}\n{BATCH_PROMPT}", thread_id)
+            await self._send(adapter, chat_id, f"{feedback}\n{BATCH_PROMPT}", thread_id,
+                             InlineKeyboardMarkup(selection_actions("pi", state.nonce, len(state.selected_clients),
+                                                                    button_factory=InlineKeyboardButton)))
             return
         state.contributor_id = int(item["id"])
         state.slug = str(item["slug"])
