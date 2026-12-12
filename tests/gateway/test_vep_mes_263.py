@@ -64,7 +64,23 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await flow.text(msg))
         flow.operar.assert_not_awaited()
 
-    async def test_cartera_y_excel_del_mismo_informe(self):
+    async def test_solo_un_cliente_sin_cartera(self):
+        flow = VepMesFlow()
+        msg = SimpleNamespace(chat=SimpleNamespace(type='private', id=123), reply_text=AsyncMock())
+        query = SimpleNamespace(message=msg, from_user=SimpleNamespace(id=123), answer=AsyncMock())
+        flow.operar = AsyncMock(side_effect=[[], {'editable': True}] * 2)
+        await flow.callback(query, 'vm:start')
+        # Un teclado anterior sigue tocable después de instalar la corrección.
+        await flow.callback(query, 'vm:cartera')
+        teclado = msg.reply_text.await_args.kwargs['reply_markup'].inline_keyboard
+        self.assertEqual([(fila[0].text, fila[0].callback_data) for fila in teclado], [
+            ('Elegir mes', 'vm:mes'),
+            ('Consultar ARCA', 'vm:buscar'),
+            ('Preferencias del estudio', 'vm:config'),
+        ])
+        self.assertEqual([op.args[1] for op in flow.operar.await_args_list], ['recientes', 'config'] * 2)
+
+    async def test_excel_de_un_cliente_conserva_las_tres_hojas(self):
         flow=VepMesFlow()
         cliente={'nombre':'Cliente sintético','agenda_vigente':False,'agenda':[],'progreso':'ARCA sin respuesta'}
         datos={'id':4,'mes':'2026-12','pendientes':0,'clientes':[cliente],'impuestos':['iva']}
@@ -72,7 +88,7 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         query=SimpleNamespace(message=msg,from_user=SimpleNamespace(id=123),answer=AsyncMock())
         operar=AsyncMock(side_effect=[{'id':4},datos,datos])
         flow.operar=operar
-        await flow.callback(query,'vm:cartera')
+        await flow.callback(query,'vm:cliente:7')
         assert 'ARCA sin respuesta' in msg.reply_text.await_args.args[0]
         await flow.callback(query,'vm:excel:4')
         doc=msg.reply_document.await_args.kwargs
@@ -80,7 +96,7 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         libro=load_workbook(io.BytesIO(doc['document']))
         assert libro.sheetnames==['Del mes','Deuda anterior','Por verificar']
         assert libro['Por verificar']['A2'].value=='Cliente sintético'
-        assert operar.await_args_list[0].kwargs['cliente'] is None
+        assert operar.await_args_list[0].kwargs['cliente'] == 7
 
     async def test_selector_dos_meses(self):
         flow=VepMesFlow()

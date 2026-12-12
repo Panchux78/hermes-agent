@@ -33,7 +33,7 @@ class VepMesFlow:
         s['campo']=None
         recientes=await self.operar(actor,'recientes')
         cfg=await self.operar(actor,'config')
-        opciones=[('Elegir mes','mes'),('Un cliente','buscar'),('Mi cartera','cartera')]
+        opciones=[('Elegir mes','mes'),('Consultar ARCA','buscar')]
         opciones.extend((f"{r['mes']} · Consulta #{r['id']}",f"ver:{r['id']}:0") for r in recientes[:5])
         if cfg['editable']:
             opciones.append(('Preferencias del estudio','config'))
@@ -97,8 +97,8 @@ class VepMesFlow:
                 prompt={'buscar':'Nombre del cliente','dia':'Día del mes (1 a 31)'}[accion]
                 entrada=await msg.reply_text(prompt,reply_markup=ForceReply(selective=True))
                 s.update(campo=accion,prompt=entrada.message_id)
-            elif accion=='cartera' or re.fullmatch(r'cliente:\d+',accion):
-                cid=int(accion.split(':')[1]) if accion!='cartera' else None
+            elif re.fullmatch(r'cliente:[1-9][0-9]*', accion):
+                cid = int(accion.split(':')[1])
                 r=await self.operar(actor,'iniciar',mes=s['mes'],cliente=cid)
                 await self.resultado(msg,actor,r['id'],0)
             elif re.fullmatch(r'ver:\d+:\d+',accion):
