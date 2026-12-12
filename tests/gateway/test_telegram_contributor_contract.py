@@ -121,7 +121,7 @@ def test_vep_search_keeps_control_of_unreplied_text_with_blocked_homonym():
         flow = VepMesFlow()
         flow.directorio._search = MagicMock(return_value=ROWS)
         flow.operar = AsyncMock(return_value=[{'cid': 71}])
-        msg = SimpleNamespace(chat=SimpleNamespace(type='private', id=42),
+        msg = SimpleNamespace(chat=SimpleNamespace(type='private', id=42), reply_to_message=None,
                               from_user=SimpleNamespace(id=42), reply_text=AsyncMock())
         q = SimpleNamespace(message=msg, from_user=msg.from_user, answer=AsyncMock())
         await flow.callback(q, 'vm:buscar')
