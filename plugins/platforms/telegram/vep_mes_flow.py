@@ -82,6 +82,7 @@ class VepMesFlow:
             s=self.sesiones[actor]={'mes':datetime.now(ZoneInfo('America/Argentina/Buenos_Aires')).strftime('%Y-%m'),
                                     'campo':None,'hasta':monotonic()+900}
         s['hasta']=monotonic()+900
+        self.cancelar_entrada(actor)
         try:
             if accion=='start':
                 await self.menu(msg,s,actor)
@@ -126,13 +127,24 @@ class VepMesFlow:
         except (RuntimeError,ValueError,KeyError):
             await msg.reply_text('No se pudo completar la consulta para tu estudio.',reply_markup=botones([('Volver','start')]))
 
+    def cancelar_entrada(self, actor):
+        if s := self.sesiones.get(actor):
+            s.pop('campo', None)
+            s.pop('prompt', None)
+
     async def text(self,msg):
         actor=msg.from_user.id if msg.from_user else None
         s=self.sesiones.get(actor)
-        if not s or not s.get('campo') or s['hasta']<monotonic() or msg.chat.id!=actor or not msg.reply_to_message or msg.reply_to_message.message_id!=s.get('prompt'):
+        if not s or not s.get('campo') or s['hasta']<monotonic() or msg.chat.type!='private' or msg.chat.id!=actor:
             return False
         valor=(msg.text or '').strip()
-        campo=s.pop('campo')
+        campo=s['campo']
+        if msg.reply_to_message is not None:
+            if msg.reply_to_message.message_id!=s.get('prompt'):
+                return False
+        elif campo!='buscar' or not valor or valor.startswith('/'):
+            return False
+        self.cancelar_entrada(actor)
         try:
             if campo=='dia' and re.fullmatch(r'\d{1,2}',valor) and 1<=int(valor)<=31 and 'config' in s:
                 s['config']['dia']=int(valor)

@@ -1004,6 +1004,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _reply_operational_menu(self, message: Message, bot) -> None:
         """Open the menu below a transparent circular avatar sticker."""
+        vep_mes = getattr(self, "_vep_mes_flow", None)
+        actor = getattr(getattr(message, "from_user", None), "id", None)
+        if vep_mes is not None and getattr(message, "chat_id", None) == actor:
+            vep_mes.cancelar_entrada(actor)
         sticker = getattr(self, "_menu_avatar_sticker_file_id_cache", None)
         if sticker is None:
             sticker = self._menu_avatar_sticker_path()
@@ -4910,6 +4914,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         data = query.data or ""
         data = MENU_DIRECTO.get(data, data)  # #199
         cb = self._callback_ctx(query)
+        vep_mes = getattr(self, "_vep_mes_flow", None)
+        if vep_mes is not None and not data.startswith("vm:") and cb["chat_type"] == "private":
+            vep_mes.cancelar_entrada(query.from_user.id)
         facturacion = getattr(self, '_facturacion_flow', None)
         if data.startswith('fe:'):
             if facturacion is not None and await self._callback_authorized(query,cb,'No estás autorizado para revisar facturación.'):
@@ -6838,6 +6845,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 from plugins.platforms.telegram.consultas_arca_cola import respuesta_captcha
                 if await respuesta_captcha(iva_flow, msg):
                     return
+            vep_mes = getattr(self, "_vep_mes_flow", None)
+            if vep_mes is not None and await vep_mes.text(msg):
+                return
             meses_flow = getattr(self, '_cruce_iva_meses_flow', None)
             if meses_flow is not None and await meses_flow.text(self, msg):
                 return
@@ -6861,9 +6871,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             for flow in iibb_flows(self).values():
                 if await flow.text(self, msg):return
             if await self._portal_iva_flow.text(self, msg):
-                return
-            vep_mes = getattr(self, "_vep_mes_flow", None)
-            if vep_mes is not None and await vep_mes.text(msg):
                 return
             if await self._vencimientos_flow.text(self, msg):
                 return
