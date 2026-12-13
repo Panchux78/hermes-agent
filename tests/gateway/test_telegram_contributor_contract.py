@@ -71,8 +71,8 @@ def test_apocrifos_batch_consumes_repeated_unmatched_and_listo_before_period():
 def test_vep_search_keeps_control_of_unreplied_text_with_blocked_homonym():
     async def scenario():
         flow = VepMesFlow()
-        flow.directorio._search = MagicMock(return_value=ROWS)
-        flow.operar = AsyncMock(side_effect=[[{'cid': 71, 'nombre': ROWS[0]['nombre']}], []])
+        flow._clientes = AsyncMock(return_value=ROWS)
+        flow.operar = AsyncMock()
         msg = SimpleNamespace(chat=SimpleNamespace(type='private', id=42), reply_to_message=None,
                               from_user=SimpleNamespace(id=42), reply_text=AsyncMock())
         q = SimpleNamespace(message=msg, from_user=msg.from_user, answer=AsyncMock())
@@ -81,7 +81,8 @@ def test_vep_search_keeps_control_of_unreplied_text_with_blocked_homonym():
         assert await flow.text(msg)
         offer = flow.sesiones[42]['oferta']
         assert offer.status == 'multiple' and offer.pick(72) is None
-        assert len(flow.operar.await_args_list) == 2
+        flow._clientes.assert_awaited_once_with(42, 'ejemplo')
+        flow.operar.assert_not_awaited()
         msg.text = 'Cancelar'
         flow.menu = AsyncMock()
         assert await flow.text(msg)

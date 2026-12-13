@@ -3,7 +3,7 @@ import asyncio
 import base64
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,7 +22,7 @@ from plugins.platforms.telegram.contributor_selector import ContributorOffer, Lo
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
 from plugins.platforms.telegram.cruce_iva_meses_flow import CruceIvaMesesFlow
 from plugins.platforms.telegram.fiscal_query_flow import FiscalQueryFlow
-from plugins.platforms.telegram.menu_buttons import MENU_PAGINAS
+from plugins.platforms.telegram.menu_buttons import MENU_DIRECTO, MENU_PAGINAS
 from plugins.platforms.telegram.padron_act_dom_flow import PadronActDomFlow
 from plugins.platforms.telegram.portal_iva_flow import PortalIvaFlow
 from plugins.platforms.telegram.preparar_lote_flow import PrepararLoteFlow
@@ -96,7 +96,7 @@ CASES = ('una', 'varias', 'ninguna', 'repetido', 'no-elegible')
 # Operation-specific conditions (files, period, access to download) come later.
 IDENTITY_ONLY = {'vencimientos', 'constancias', 'cruce-iva', 'cruce-varios-meses',
                  'conciliacion-mayor', 'apoc-uno', 'apoc-varios', 'borrador-iva-iibb',
-                 'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades'}
+                 'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades', 'vep'}
 FIRST = dict(id=71, nombre='Luisa Duragoma Accesorios Norte', cuit='20000000001', slug='accesorios',
              study_id=1, access_id=25, holder_cuit='20000000001', representative_id=71, relation_id=5)
 SECOND = dict(FIRST, id=72, nombre='Luisa de Ejemplo', cuit='20000000002', slug='segunda')
@@ -202,6 +202,10 @@ class Harness:
         if 'fn_vep_mes_telegram(42,' in sql:
             action = sql.split("fn_vep_mes_telegram(42,'", 1)[1].split("'", 1)[0]
             return [{'r': self.vep_operation(action, json.loads(self.literals(sql)[0]))}]
+        if 'fn_vep_mes_buscar_telegram(42,' in sql:
+            return [dict(id=row['id'], nombre=row['nombre'], cuit=row['cuit'], slug=row['slug'],
+                         elegible=True, motivo=None)
+                    for row in self.search(self.literals(sql)[0]) if row['id'] != DENIED['id']]
         if 'fn_cruce_iva_meses_telegram(42,' in sql:
             action, _ = self.literals(sql)
             if action == 'activo':
@@ -221,8 +225,7 @@ class Harness:
                 rows = self.search(values[0])
             else:
                 rows = self.by_id(int(re.search(r'42,NULL,(\d+)', sql)[1]))
-            if self.entry.key != 'vep':
-                rows = [row for row in rows if row['id'] != DENIED['id']]
+            rows = [row for row in rows if row['id'] != DENIED['id']]
             keys = ('id', 'nombre', 'cuit', 'slug')
             if 'fn_constancia_telegram_buscar' in sql:
                 keys += ('study_id',)
@@ -245,10 +248,6 @@ class Harness:
             return {'editable': False}
         if action == 'recientes':
             return []
-        if action == 'clientes':
-            q = data['q'].casefold()
-            return [dict(cid=row['id'], nombre=row['nombre']) for row in ROWS if row['access_id']
-                    and (q in row['nombre'].casefold() or q == str(row['id']))][:50]
         if action == 'iniciar':
             assert self.by_id(data['cliente'])
             self.accepted.append(data['cliente'])
@@ -443,20 +442,32 @@ EXCLUDED = {
     'om:panel_f8010': 'link to the panel',
     'om:panel_despachos': 'link to the panel',
     'om:panel_comarb': 'link to the panel',
+    'om:que_hace': 'help text',
+    'om:consulta': 'help and chat',
+    'oa:arca:start': 'technical maintenance of tax reference data',
+    'oa:bcra:start': 'technical maintenance of bank reference data',
 }
 
 
 def test_every_public_operational_leaf_is_classified():
-    branches = {'organismos', 'arca', 'arca_consultar', 'arca_preparar', 'agip', 'comarb', 'bancos', 'herramientas'}
-    leaves = {cb for page in branches for _, _, cb in MENU_PAGINAS[page][1]
-              if cb.removeprefix('om:') not in branches}
-    entries = {entry.button for entry in ENTRIES}
+    # Some root pages (Ayuda and Administración) are appended by the adapter.
+    pages = ['main', *(page for page, (parent, _) in MENU_PAGINAS.items() if parent == 'main')]
+    visited = set()
+    leaves = set()
+    while pages:
+        page = pages.pop()
+        if page in visited:
+            continue
+        visited.add(page)
+        for _, _, cb in MENU_PAGINAS[page][1]:
+            child = cb.removeprefix('om:')
+            if cb.startswith('om:') and cb not in MENU_DIRECTO and MENU_PAGINAS.get(child, (None, ()))[1]:
+                pages.append(child)
+            else:
+                leaves.add(cb)
+    entries = {entry.submenu or entry.button for entry in ENTRIES}
     assert entries.isdisjoint(EXCLUDED)
     assert leaves == entries | EXCLUDED.keys()
-    for page, entry in [('arca_libros', 'om:arca_libros'), ('comarb_presentadas', 'om:comarb_presentadas')]:
-        assert {cb for _, _, cb in MENU_PAGINAS[page][1]} == {
-            route.submenu for route in ENTRIES if route.button == entry
-        }
 
 
 def track_shared_keyboards(monkeypatch, entry):
@@ -478,6 +489,34 @@ def assert_shared_keyboard(harness, shared):
     assert shared and harness.messages[-1][1] is shared[-1], (
         f'{harness.entry.path}: el teclado publicado no salió del selector compartido'
     )
+
+
+def alternative_entries():
+    lotes = {f'{entry.prefix}:lote': entry for entry in ENTRIES if entry.mode == 'casillas'}
+    canonicos = {entry.button for entry in ENTRIES}
+    for alias, destino in MENU_DIRECTO.items():
+        if alias not in canonicos:
+            yield alias, lotes[destino]
+    for entry in lotes.values():
+        yield f'{entry.prefix}:uno', replace(entry, mode='uno')
+    csv = next(entry for entry in ENTRIES if entry.key == 'libros-csv')
+    yield 'pi:generar', csv
+
+
+@pytest.mark.parametrize('callback,entry', [pytest.param(cb, e, id=cb) for cb, e in alternative_entries()])
+def test_selector_from_an_alternative_callback(callback, entry, monkeypatch, tmp_path):
+    h = Harness(monkeypatch, tmp_path, entry)
+    shared = track_shared_keyboards(monkeypatch, entry)
+
+    async def scenario():
+        await h.click(callback)
+        assert h.state() is not None, h.ack
+        await h.type('Luisa')
+        assert_shared_keyboard(h, shared)
+        assert set(h.subjects()) == {71, 72}
+        assert h.selected() == []
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize('entry', ENTRIES, ids=lambda entry: entry.key)
