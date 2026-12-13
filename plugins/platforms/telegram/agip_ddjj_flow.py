@@ -20,7 +20,7 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from plugins.platforms.telegram.contributor_selector import consume_selection_command, include_unavailable
+from plugins.platforms.telegram.contributor_selector import begin_contributor_offer, consume_selection_command, include_unavailable
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.bot_run_history import BotRunHistory, RunHandle
 from plugins.platforms.telegram.documentos_contabot import CODIGO_CUOTA, archivo_guardado, mensaje_si_cuota
@@ -417,12 +417,13 @@ class AgipDdjjFlow:
         if state.stage == "contributor" and await consume_selection_command(self.states, key, message.text,
                 lambda text: self._send(adapter, chat_id, text, thread_id=thread_id)):
             return True
+        nonce = begin_contributor_offer(state)
         try:
             candidates = await asyncio.to_thread(self._search, message.text, user_id)
         except InvalidCuit:
             await self._send(adapter, chat_id, "El CUIT ingresado no es válido.", thread_id=thread_id)
             return True
-        if self.states.get(key) is not state:
+        if self.states.get(key) is not state or state.nonce != nonce:
             return True
         offer = ContributorOffer.from_rows(candidates)
         state.candidates = offer.candidates
@@ -503,7 +504,8 @@ class AgipDdjjFlow:
             await self._reject(user_id=user_id, key_material=f"revalidate:{state.nonce}:{selected_id}", code="contribuyente_no_autorizado", text="El contribuyente elegido ya no tenía acceso o representación válidos.")
             return True
         await query.answer("Seleccionado")
-        await self._select(adapter, chat_id, thread_id, user_id, state, found[0])
+        if self.states.get(key) is state and state.nonce == m.group(1) and state.stage == "contributor":
+            await self._select(adapter, chat_id, thread_id, user_id, state, found[0])
         return True
 
     async def _select(self, adapter, chat_id, thread_id, user_id, state, row) -> None:

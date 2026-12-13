@@ -88,7 +88,9 @@ def test_multiple_clients_use_person_buttons(tmp_path):
             assert await flow.text(None, message)
         keyboard = message.reply_text.await_args.kwargs["reply_markup"]
         assert keyboard[0][0]["text"].startswith("👤  A")
-        assert keyboard[1][0]["callback_data"] == "cx:select:nonce:2"
+        nonce = flow.states[flow._key(CHAT, None, USER)].nonce
+        assert nonce != "nonce"
+        assert keyboard[1][0]["callback_data"] == f"cx:select:{nonce}:2"
     asyncio.run(run())
 
 

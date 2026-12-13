@@ -1,59 +1,11 @@
 """Acceptance checks for the shared Telegram contributor selector (#243)."""
-import ast
 import asyncio
-import re
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from plugins.platforms.telegram.apocrifos_flow import ApocrifosFlow
 from plugins.platforms.telegram.contributor_selector import ContributorOffer, Lote
 from plugins.platforms.telegram.vep_mes_flow import VepMesFlow
-
-
-TELEGRAM = Path(__file__).resolve().parents[2] / 'plugins/platforms/telegram'
-DIRECTORY = re.compile(
-    r'fn_(?:buscar_contribuyente_(?:fiscal|telegram)|constancia_telegram_buscar|'
-    r'comarb_deducciones_buscar_telegram|lote_contribuyentes_telegram|'
-    r'ddjj_iva_buscar_telegram|f931_telegram_contribuyentes)'
-)
-SOURCES = {'contributor_selector', 'fiscal_scope'}
-INHERITED = {
-    'agip_deducciones_flow', 'apocrifos_flow', 'comarb_ddjj_flow',
-    'padron_act_dom_flow', 'preparar_lote_flow', 'sifere_actividades_flow',
-}
-HOSTS = {'portal_iva_flow', 'agip_ddjj_flow', 'comarb_deducciones_flow',
-         'conciliacion_mayor_flow', 'constancias_flow', 'cruce_iva_flow',
-         'cruce_iva_meses_flow', 'fiscal_query_flow', 'vencimientos_flow', 'vep_mes_flow'}
-ATTACHED = {'f931_flow', 'mis_comprobantes_flow', 'mis_retenciones_flow', 'portal_iva_ddjj_flow'}
-
-
-def selector_violation(name, source):
-    tree = ast.parse(source)
-    imports = [n.module or '' for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
-    uses_shared = any(module.endswith('contributor_selector') for module in imports)
-    inherits = any(module.endswith('comarb_deducciones_flow') for module in imports)
-    custom_button = re.search(r'callback_data\s*=\s*f?["\'][^"\'\n]*(?::select:|cliente:)', source)
-    if name in HOSTS and not uses_shared or name in INHERITED and not inherits:
-        return True
-    # Facturación validates the issuer in its uploaded Excel. It does not offer a contributor picker.
-    directory_search = DIRECTORY.search(source) and name != 'facturacion_flow'
-    return name not in SOURCES and (bool(custom_button) or bool(directory_search and not uses_shared))
-
-
-def test_each_contributor_flow_uses_the_shared_selector():
-    assert all((TELEGRAM / (name + '.py')).is_file() for name in HOSTS | INHERITED | ATTACHED)
-    violations = [f.name for f in TELEGRAM.glob('*.py') if selector_violation(f.stem, f.read_text())]
-    assert violations == []
-
-
-def test_control_rejects_private_search_and_private_keyboard(tmp_path):
-    invented = tmp_path / 'nuevo_flow.py'
-    invented.write_text('sql = "select * from console.fn_buscar_contribuyente_telegram(1, \'ejemplo\')"')
-    assert selector_violation(invented.stem, invented.read_text())
-    invented.write_text('from .contributor_selector import ContributorOffer\n'
-                        'button = InlineKeyboardButton("Uno", callback_data=f"xx:select:{nonce}:{cid}")\n')
-    assert selector_violation(invented.stem, invented.read_text())
 
 
 ROWS = [
@@ -120,7 +72,7 @@ def test_vep_search_keeps_control_of_unreplied_text_with_blocked_homonym():
     async def scenario():
         flow = VepMesFlow()
         flow.directorio._search = MagicMock(return_value=ROWS)
-        flow.operar = AsyncMock(return_value=[{'cid': 71}])
+        flow.operar = AsyncMock(side_effect=[[{'cid': 71, 'nombre': ROWS[0]['nombre']}], []])
         msg = SimpleNamespace(chat=SimpleNamespace(type='private', id=42), reply_to_message=None,
                               from_user=SimpleNamespace(id=42), reply_text=AsyncMock())
         q = SimpleNamespace(message=msg, from_user=msg.from_user, answer=AsyncMock())

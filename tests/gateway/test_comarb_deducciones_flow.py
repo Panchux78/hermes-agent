@@ -154,7 +154,12 @@ def test_cartera_encola_y_avisa_sin_clave(monkeypatch):
         monkeypatch.setattr(flow, "_scope", lambda: FakeScope([]))
         monkeypatch.setattr(flow, "_watch", AsyncMock())
         adapter = _adapter()
-        await flow.callback(adapter, _query("cd:cartera"), "cd:cartera", 42, None, "42")
+        flow.rows = [dict(ROW, elegible=True)]
+        await flow.callback(adapter, _query("cd:lote"), "cd:lote", 42, None, "42")
+        flow.sql.clear()
+        state = flow.states[flow._key(42, None, "42")]
+        cartera = f"cd:cartera:{state.nonce}"
+        await flow.callback(adapter, _query(cartera), cartera, 42, None, "42")
         msg = _msg("08/2026")
         await flow.text(adapter, msg)
         from tests.gateway.period_helpers import confirm_period
@@ -177,7 +182,12 @@ def test_periodo_invalido_no_llama_a_la_base(monkeypatch):
         flow = FakeFlow([])
         adapter = _adapter()
         monkeypatch.setattr(flow, "_scope", lambda: FakeScope([]))
-        await flow.callback(adapter, _query("cd:cartera"), "cd:cartera", 42, None, "42")
+        flow.rows = [dict(ROW, elegible=True)]
+        await flow.callback(adapter, _query("cd:lote"), "cd:lote", 42, None, "42")
+        flow.sql.clear()
+        state = flow.states[flow._key(42, None, "42")]
+        cartera = f"cd:cartera:{state.nonce}"
+        await flow.callback(adapter, _query(cartera), cartera, 42, None, "42")
         msg = _msg("2026-08")
         await flow.text(adapter, msg)
         assert "MM/AAAA" in msg.reply_text.await_args.args[0] and flow.sql == []
