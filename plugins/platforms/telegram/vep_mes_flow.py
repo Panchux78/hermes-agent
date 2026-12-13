@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio
 from datetime import datetime
+from decimal import Decimal
 import json
 import re
 from time import monotonic
@@ -54,18 +55,25 @@ class VepMesFlow:
             libro=await asyncio.to_thread(motor.excel,informe)
             await msg.reply_document(document=libro,filename=f"VEP-{informe['mes']}.xlsx")
             return
-        filas=informe['filas']; pagina=max(0,min(pagina,(len(filas)-1)//6))
+        entradas = [(f['seccion'], f) for f in informe['filas']]
+        entradas.extend(('F.931 informativo', f) for f in informe.get('informativas', []))
+        entradas.extend(('Aviso', a) for a in informe.get('avisos', []))
+        pagina=max(0,min(pagina,(len(entradas)-1)//6))
         lineas=[f"VEP del mes · {informe['mes']} · Consulta #{jid}"]
         if pendientes:
             lineas.append(f'Consultas pendientes en ARCA: {pendientes}')
-        for f in filas[pagina*6:pagina*6+6]:
-            lineas.append(' · '.join(str(x)[:100] for x in (f['seccion'], f['cliente'], f['impuesto'], f['periodo'],
-                f['concepto'],f['cuota'],('$ '+f['importe']) if f['importe'] is not None else '',f['fecha'],
-                ('VEP '+f['numero']) if f['numero'] else '', f['estado'],f['motivo']) if x)[:550])
+        for seccion, f in entradas[pagina*6:pagina*6+6]:
+            valor = f.get('importe')
+            imp = f'$ {motor.importe_argentino(Decimal(valor))}' if valor is not None else ''
+            numero = f.get('numero')
+            datos = (f['cliente'], f.get('impuesto'), f.get('periodo'), f.get('concepto'), f.get('cuota'),
+                     imp, f.get('fecha'), f'VEP {numero}' if numero else '',
+                     f.get('estado'), f['motivo'])
+            lineas.append(seccion + ' · ' + ' · '.join(str(x)[:100] for x in datos if x)[:530])
         opciones=[]
         if pagina:
             opciones.append(('Anterior',f'ver:{jid}:{pagina-1}'))
-        if (pagina+1)*6<len(filas):
+        if (pagina+1)*6<len(entradas):
             opciones.append(('Siguiente',f'ver:{jid}:{pagina+1}'))
         opciones.append(('Actualizar',f'ver:{jid}:{pagina}') if pendientes else ('Descargar Excel',f'excel:{jid}'))
         opciones.append(('Volver','start'))

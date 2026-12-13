@@ -80,7 +80,7 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual([op.args[1] for op in flow.operar.await_args_list], ['recientes', 'config'] * 2)
 
-    async def test_excel_de_un_cliente_conserva_las_tres_hojas(self):
+    async def test_excel_de_un_cliente_separa_avisos_de_las_obligaciones(self):
         flow=VepMesFlow()
         cliente={'nombre':'Cliente sintético','agenda_vigente':False,'agenda':[],'progreso':'ARCA sin respuesta'}
         datos={'id':4,'mes':'2026-12','pendientes':0,'clientes':[cliente],'impuestos':['iva']}
@@ -94,9 +94,35 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         doc=msg.reply_document.await_args.kwargs
         assert doc['filename']=='VEP-2026-12.xlsx'
         libro=load_workbook(io.BytesIO(doc['document']))
-        assert libro.sheetnames==['Del mes','Deuda anterior','Por verificar']
-        assert libro['Por verificar']['A2'].value=='Cliente sintético'
+        assert libro.sheetnames==['Del mes','Deuda anterior','Por verificar','Avisos']
+        assert libro['Por verificar'].max_row == 1
+        assert libro['Avisos']['A2'].value=='Cliente sintético'
+        libro.close()
         assert operar.await_args_list[0].kwargs['cliente'] == 7
+
+    async def test_resultado_formatea_importe_muestra_vep_y_separa_f931(self):
+        flow = VepMesFlow()
+        fila = dict(impuesto_codigo='30', impuesto='IVA', concepto='DDJJ', periodo='20261100',
+                    anticipo_cuota='', deuda='891,157.09')
+        f931 = dict(fila, impuesto_codigo='301', impuesto='F.931 · Contribuciones')
+        agenda = dict(id_impuesto='30', id_concepto='19', periodo='20261100', anticipo_cuota='',
+                      fecha='2026-12-18')
+        seti = dict(completa=False, paginas_completas=True, sin_detalle=[{}], items=[
+            dict(impuesto='30', concepto='19', subconcepto='19', periodo='20261100', cuota='',
+                 importe='891.157,09', numero='90000123', estado='Nuevo'),
+        ])
+        cliente = dict(nombre='Cliente sintético', fuente=dict(sct=[fila, f931], seti=seti, agenda=[
+            agenda, dict(agenda, id_impuesto='301'),
+        ]))
+        flow.operar = AsyncMock(return_value=dict(id=4, mes='2026-12', pendientes=0, impuestos=['iva'], clientes=[cliente]))
+        msg = SimpleNamespace(reply_text=AsyncMock())
+        await flow.resultado(msg, 123, 4, 0)
+        await_msg = msg.reply_text.await_args.args[0]
+        self.assertIn('$ 891.157,09', await_msg)
+        self.assertIn('VEP 90000123', await_msg)
+        self.assertIn('F.931 informativo · Cliente sintético · F.931 · Contribuciones', await_msg)
+        self.assertIn('Aviso · Cliente sintético · Consulta de SETI parcial', await_msg)
+        flow.operar.assert_awaited_once_with(123, 'leer', id=4)
 
     async def test_selector_dos_meses(self):
         flow=VepMesFlow()
