@@ -10,7 +10,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from .contabot_compartido import cargar
-from .contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer, include_unavailable, selection_command
+from .contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer, selection_command
 from .fiscal_scope import InvalidCuit, validate_search_term
 from .vencimientos_flow import VencimientosFlow
 
@@ -22,7 +22,6 @@ def botones(opciones):
 class VepMesFlow:
     def __init__(self):
         self.sesiones={}
-        self.directorio = VencimientosFlow()
 
     async def operar(self,actor,accion,**datos):
         def ejecutar():
@@ -183,7 +182,7 @@ class VepMesFlow:
             await msg.reply_text('El CUIT no es válido. Revisalo y escribilo de nuevo.',
                                  reply_markup=botones([('✕  Cancelar', f'cancel:{nonce}')]))
             return
-        except (RuntimeError, ValueError):
+        except (RuntimeError, TimeoutExpired, ValueError):
             await msg.reply_text('No se pudo leer la cartera. Probá nuevamente.',
                                  reply_markup=botones([('✕  Cancelar', f'cancel:{nonce}')]))
             return
@@ -191,7 +190,7 @@ class VepMesFlow:
             return
         if state['hasta'] < monotonic():
             return
-        offer = ContributorOffer.from_rows(rows, allow_missing_cuit=True)
+        offer = ContributorOffer.from_rows(rows)
         state['oferta'] = offer
         if offer.single is not None:
             await self._iniciar_cliente(msg, actor, state, int(offer.single['id']))
@@ -200,29 +199,9 @@ class VepMesFlow:
                 callback_prefix='vm', nonce=nonce, cancel_text='✕  Cancelar'))
 
     async def _clientes(self, actor, query):
-        # Preserve VEP's own scope, order and limit before supplementing by CUIT or alias.
-        clientes = await self.operar(actor, 'clientes', q=query)
-        try:
-            visible = await asyncio.to_thread(self.directorio._search, actor, query)
-        except (RuntimeError, TimeoutExpired):
-            visible = []
-        by_id = {int(row['id']): row for row in visible}
-        eligible = []
-        for row in clientes:
-            cid = int(row['cid'])
-            metadata = by_id.pop(cid, {})
-            eligible.append(dict(metadata, id=cid, nombre=row['nombre'], cuit=metadata.get('cuit')))
-        if len(eligible) == 50:
-            return eligible
-        unavailable = []
-        for cid, row in by_id.items():
-            matching = await self.operar(actor, 'clientes', q=str(cid))
-            if any(int(candidate['cid']) == cid for candidate in matching):
-                if len(eligible) < 50:
-                    eligible.append(row)
-            else:
-                unavailable.append(row)
-        return include_unavailable(eligible, unavailable, 'Fuera del alcance de VEP del mes para tu estudio.')
+        sql = ("SELECT row_to_json(c)::text FROM console.fn_vep_mes_buscar_telegram("
+               f"{int(actor)},{VencimientosFlow._literal(query)}) c;")
+        return await asyncio.to_thread(VencimientosFlow._query, sql)
 
     def entrada_pendiente(self, msg):
         actor = msg.from_user.id if msg.from_user else None

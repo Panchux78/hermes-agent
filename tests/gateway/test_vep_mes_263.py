@@ -20,10 +20,8 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
             {'id': 7, 'nombre': 'Cliente sintético Norte', 'cuit': '20000000001'},
             {'id': 8, 'nombre': 'Cliente sintético Sur', 'cuit': '20000000002'},
         ]
-        flow.directorio._search = Mock(return_value=clientes)
-        flow.operar = AsyncMock(side_effect=[
-            [{'cid': row['id'], 'nombre': row['nombre']} for row in clientes], {'id': 4}, datos
-        ])
+        flow._clientes = AsyncMock(return_value=clientes)
+        flow.operar = AsyncMock(side_effect=[{'id': 4}, datos])
         await flow.callback(query, 'vm:buscar')
         self.assertEqual(botonera.reply_text.await_args.args[0], CONTRIBUTOR_PROMPT)
         chat_msg = SimpleNamespace(chat=chat, chat_id=123, from_user=persona, reply_to_message=None,
@@ -41,15 +39,15 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         )
         await TelegramAdapter._handle_text_message(adapter, update, SimpleNamespace())
         adapter._gate_or_observe.assert_not_called()
-        flow.directorio._search.assert_called_once_with(123, 'Cliente sintético')
-        flow.operar.assert_awaited_once_with(123, 'clientes', q='Cliente sintético')
+        flow._clientes.assert_awaited_once_with(123, 'Cliente sintético')
+        flow.operar.assert_not_awaited()
         teclado = chat_msg.reply_text.await_args.kwargs['reply_markup'].inline_keyboard
         opciones = [boton.callback_data for fila in teclado for boton in fila
                     if boton.callback_data.startswith('vm:select:')]
         nonce = flow.sesiones[123]['selector_nonce']
         self.assertEqual(set(opciones), {f'vm:select:{nonce}:7', f'vm:select:{nonce}:8'})
         await flow.callback(query, f'vm:select:{nonce}:9')
-        self.assertEqual(flow.operar.await_count, 1)
+        flow.operar.assert_not_awaited()
         await flow.callback(query, f'vm:select:{nonce}:7')
         flow.operar.assert_any_await(123, 'iniciar', mes=flow.sesiones[123]['mes'], cliente=7)
         self.assertIn('Consulta #4', botonera.reply_text.await_args.args[0])
@@ -62,17 +60,15 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         message = SimpleNamespace(chat=chat, from_user=person, reply_to_message=None,
                                   text='Cliente', reply_text=AsyncMock(return_value=SimpleNamespace(message_id=80)))
         query = SimpleNamespace(message=message, from_user=person, answer=AsyncMock())
-        # These are the first 12 matches of the general directory, outside VEP's own portfolio.
-        flow.directorio._search = Mock(return_value=[
-            {'id': ident, 'nombre': f'Cliente A {ident}', 'cuit': f'30000000{ident:03}'}
-            for ident in range(1, 13)
-        ])
-        eligible = [{'cid': ident, 'nombre': f'Cliente B {ident}'} for ident in range(20, 70)]
-        flow.operar = AsyncMock(side_effect=[eligible, {'id': 4}])
+        eligible = [{'id': ident, 'nombre': f'Cliente B {ident}', 'cuit': f'30000000{ident:03}'}
+                    for ident in range(20, 70)]
+        flow._clientes = AsyncMock(return_value=eligible)
+        flow.operar = AsyncMock(return_value={'id': 4})
         flow.resultado = AsyncMock()
         await flow.callback(query, 'vm:buscar')
         self.assertTrue(await flow.text(message))
-        flow.operar.assert_awaited_once_with(123, 'clientes', q='Cliente')
+        flow._clientes.assert_awaited_once_with(123, 'Cliente')
+        flow.operar.assert_not_awaited()
         keyboard = message.reply_text.await_args.kwargs['reply_markup'].inline_keyboard
         buttons = {int(btn.callback_data.rsplit(':', 1)[1]): btn.callback_data
                    for row in keyboard for btn in row if btn.callback_data.startswith('vm:select:')}
@@ -88,7 +84,7 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
                               text='Cliente sintético', reply_to_message=None)
         query = SimpleNamespace(message=msg, from_user=msg.from_user, answer=AsyncMock())
         adapter = SimpleNamespace(_vep_mes_flow=flow)
-        flow.directorio._search = Mock()
+        flow._clientes = AsyncMock()
         flow.operar = AsyncMock(return_value=[])
         await flow.callback(query, 'vm:buscar')
         msg.reply_to_message = SimpleNamespace(message_id=81)
@@ -122,7 +118,7 @@ class VepTelegram(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await flow.text(msg, solo_preferencia=True))
         self.assertEqual(flow.sesiones[123]['config']['dia'], 12)
         flow.config.assert_awaited_once()
-        flow.directorio._search.assert_not_called()
+        flow._clientes.assert_not_awaited()
         flow.operar.assert_not_awaited()
 
     async def test_cartera_y_excel_del_mismo_informe(self):
