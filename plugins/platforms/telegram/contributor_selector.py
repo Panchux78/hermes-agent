@@ -6,6 +6,7 @@ zero/one/many decision, the offered-candidate snapshot and its inline picker.
 from __future__ import annotations
 
 import re
+import secrets
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -50,6 +51,13 @@ def include_unavailable(eligible, visible, reason=NOT_ELIGIBLE_TEXT):
 
 
 
+def begin_contributor_offer(state) -> str:
+    """Invalidate buttons before resolving a replacement search."""
+    state.nonce = secrets.token_hex(5)
+    state.candidates = {}
+    return state.nonce
+
+
 def visible_cuit(cuit: str) -> str:
     return f"{cuit[:2]}-******-{cuit[-1:]}" if re.fullmatch(r"\d{11}", cuit or "") else "CUIT oculto"
 
@@ -62,7 +70,7 @@ class ContributorOffer:
     unavailable: dict[int, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
-    def from_rows(cls, rows: Iterable[dict[str, Any]]) -> "ContributorOffer":
+    def from_rows(cls, rows: Iterable[dict[str, Any]], *, allow_missing_cuit: bool = False) -> "ContributorOffer":
         candidates: dict[int, dict[str, Any]] = {}
         unavailable: dict[int, dict[str, Any]] = {}
         for source in rows:
@@ -71,10 +79,13 @@ class ContributorOffer:
             try:
                 item_id = int(source["id"])
                 name = str(source["nombre"]).strip()
-                cuit = re.sub(r"[^0-9]", "", str(source["cuit"]))
+                cuit = source["cuit"]
+                if cuit is not None:
+                    cuit = re.sub(r"[^0-9]", "", str(cuit))
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValueError("contributor_candidate_invalid") from exc
-            if item_id <= 0 or not name or not re.fullmatch(r"\d{11}", cuit):
+            valid_cuit = allow_missing_cuit if cuit is None else bool(re.fullmatch(r"\d{11}", cuit))
+            if item_id <= 0 or not name or not valid_cuit:
                 raise ValueError("contributor_candidate_invalid")
             if item_id in candidates or item_id in unavailable:
                 raise ValueError("contributor_candidate_duplicate")
@@ -282,7 +293,7 @@ class Lote:
             rows.append([InlineKeyboardButton(menu_label('✕', 'Quitar filtro'), callback_data=f'{prefix}:lf:{n}')])
         if cartera and not self.marcados:
             # #199: «todos» es una opción del mismo paso, no una entrada del menú.
-            rows.append([InlineKeyboardButton(menu_label('📋', 'Toda la cartera de IIBB'), callback_data=f'{prefix}:cartera')])
+            rows.append([InlineKeyboardButton(menu_label('📋', 'Toda la cartera de IIBB'), callback_data=f'{prefix}:cartera:{n}')])
         rows.extend(selection_actions(prefix, n, len(self.marcados)))
         return InlineKeyboardMarkup(rows)
 

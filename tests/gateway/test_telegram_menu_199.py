@@ -174,8 +174,8 @@ def test_el_selector_ofrece_la_cartera_sin_ser_una_entrada_del_menu():
         enviado = a._bot.send_message.await_args.kwargs
         assert enviado['text'].startswith('COMARB › Deducciones de IIBB\nContribuyentes')
         pares = botones(enviado['reply_markup'])
-        assert ('📋  Toda la cartera de IIBB', 'cd:cartera') in pares and visible(pares[-1][0]) == 'Cancelar'
         n = f.states[f._key(42, None, '42')].nonce
+        assert ('📋  Toda la cartera de IIBB', f'cd:cartera:{n}') in pares and visible(pares[-1][0]) == 'Cancelar'
         await f.callback(a, query(f'cd:lt:{n}:1'), f'cd:lt:{n}:1', 42, None, '42')
         # Con alguien tildado, «toda la cartera» deja de ofrecerse: no hay dos alcances a la vez.
         assert f.states[f._key(42, None, '42')].lote.marcados == {1}
@@ -194,8 +194,11 @@ def _preparar(respuesta_final):
 async def _hasta_la_autorizacion(f, a):
     await f.callback(a, query('pp:lote'), 'pp:lote', 42, None, '42')
     n = f.states[f._key(42, None, '42')].nonce
-    await f.callback(a, query(f'pp:la:{n}'), f'pp:la:{n}', 42, None, '42')
-    await f.callback(a, query(f'pp:lc:{n}'), f'pp:lc:{n}', 42, None, '42')
+    mark = query(f'pp:la:{n}')
+    await f.callback(a, mark, mark.data, 42, None, '42')
+    current = next(cb for _, cb in botones(mark.edit_message_text.await_args.kwargs['reply_markup']) if cb.startswith('pp:lc:'))
+    await f.callback(a, query(current), current, 42, None, '42')
+    n = f.states[f._key(42, None, '42')].nonce
     m = msg('10/2026'); await f.text(a, m); await confirm_period(f, a, 42, '42')
     return n, m
 

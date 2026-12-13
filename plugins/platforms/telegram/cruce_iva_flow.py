@@ -25,7 +25,7 @@ from plugins.platforms.telegram.contributor_selector import (
 )
 from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
-from plugins.platforms.telegram.contributor_selector import consume_selection_command
+from plugins.platforms.telegram.contributor_selector import begin_contributor_offer, consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.pdf_xlsx_flow import PdfXlsxFlow
 
@@ -574,6 +574,7 @@ class CruceIvaFlow:
             return True
         if state.stage == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
             return True
+        nonce = begin_contributor_offer(state)
         try:
             rows = await asyncio.to_thread(self._search, int(state.user_id), message.text or "")
             offer = ContributorOffer.from_rows(rows)
@@ -582,7 +583,7 @@ class CruceIvaFlow:
                                      reply_markup=self._cancel_keyboard(state.nonce))
             return True
         state.created_at = time.monotonic()
-        if self.states.get(key) is not state:
+        if self.states.get(key) is not state or state.nonce != nonce:
             return True
         state.candidates = offer.candidates
         if offer.single is not None:

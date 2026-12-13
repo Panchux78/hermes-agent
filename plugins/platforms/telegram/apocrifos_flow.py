@@ -68,7 +68,8 @@ class ApocrifosFlow(ComarbDeduccionesFlow):
                 await query.answer('Esa selección ya no está vigente.')
                 return True
             await query.answer()
-            await self._finish_clients(state, lambda text, **kw: adapter._bot.send_message(chat_id=chat_id, text=text, **kw))
+            if self.states.get(key) is state and state.stage == 'buscar' and data == f'apo:lc:{state.nonce}':
+                await self._finish_clients(state, lambda text, **kw: adapter._bot.send_message(chat_id=chat_id, text=text, **kw))
             return True
         if action not in {'uno', 'cancel', 'select', 'period'}:
             await query.answer('Volvé a abrir Proveedores apócrifos desde el menú de ARCA.')

@@ -26,7 +26,7 @@ from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
-from plugins.platforms.telegram.contributor_selector import consume_selection_command
+from plugins.platforms.telegram.contributor_selector import begin_contributor_offer, consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.pdf_xlsx_flow import PdfXlsxFlow
 
@@ -212,8 +212,8 @@ class CruceIvaMesesFlow:
             if not candidate:
                 await query.answer("Esta opción ya no está disponible.")
                 return True
-            await query.answer()
             self._chosen(state, candidate)
+            await query.answer()
             await query.edit_message_text(self._range_prompt(state), reply_markup=self._cancel(state.nonce))
             return True
         if action == "pdf" and state.stage in ("plan", "pdf"):
@@ -278,6 +278,7 @@ class CruceIvaMesesFlow:
         if state.stage == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
             return True
         if state.stage == "search":
+            nonce = begin_contributor_offer(state)
             try:
                 rows = await asyncio.to_thread(CruceIvaFlow._search, int(state.user_id), message.text or "")
                 offer = ContributorOffer.from_rows(rows)
@@ -285,7 +286,7 @@ class CruceIvaMesesFlow:
                 await message.reply_text("No pude buscar el cliente. Volvé a intentarlo en unos minutos.",
                                          reply_markup=self._cancel(state.nonce))
                 return True
-            if self.states.get(key) is not state:
+            if self.states.get(key) is not state or state.nonce != nonce:
                 return True
             state.candidates = offer.candidates
             if offer.single is not None:

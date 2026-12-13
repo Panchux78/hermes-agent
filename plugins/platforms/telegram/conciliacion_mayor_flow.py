@@ -15,7 +15,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from plugins.platforms.telegram.contributor_selector import CONTRIBUTOR_PROMPT, ContributorOffer
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
-from plugins.platforms.telegram.contributor_selector import consume_selection_command
+from plugins.platforms.telegram.contributor_selector import begin_contributor_offer, consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.period_input import SPECS, period_callback, propose_period
 from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
@@ -133,6 +133,8 @@ class ConciliacionMayorFlow:
             await query.answer('Este pedido venció. Volvé a Bancos › Conciliación con el mayor.')
             return True
         await query.answer()
+        if self.states.get(key) is not state or state.nonce != nonce:
+            return True
         state.updated = time.monotonic()
         try:
             await self._action(adapter, query.message, state, key, parts, chat_id, thread_id)
@@ -150,10 +152,10 @@ class ConciliacionMayorFlow:
                 state.task.cancel()
             self.states.pop(key, None)
             await target.reply_text('Conciliación cancelada. Los originales quedan conservados.')
-        elif action == 'select' and state.stage == 'search':
-            candidate = state.candidates.get(int(parts[3]))
+        elif action == 'select' and state.stage == 'search' and len(parts) == 4 and parts[3].isdigit():
+            candidate = (state.candidates or {}).get(int(parts[3]))
             if candidate is None:
-                raise ValueError('contribuyente_no_ofrecido')
+                return
             state.candidate, state.stage = candidate, 'period'
             state.created_at = time.monotonic()
             await self._say(target, state, f'{candidate["nombre"]}\n'+SPECS['conciliacion-mayor'].prompt)
@@ -234,7 +236,11 @@ class ConciliacionMayorFlow:
 
     async def _text(self, adapter, message, state, raw):
         if state.stage == 'search':
+            key = self._key(message.chat_id, getattr(message, "message_thread_id", None), state.user)
+            nonce = begin_contributor_offer(state)
             rows = await asyncio.to_thread(self._search, int(state.user), raw)
+            if self.states.get(key) is not state or state.nonce != nonce:
+                return
             offer = ContributorOffer.from_rows(rows)
             state.candidates = offer.candidates
             if offer.single is not None:

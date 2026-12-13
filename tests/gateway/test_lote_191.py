@@ -135,8 +135,11 @@ def test_agip_y_provincia_encolan_con_su_operacion():
             # #191 (prueba final): la lista es la de su propia consulta (sólo clientes con IIBB de ese régimen).
             assert fake.sql[0] == f"SELECT row_to_json(x)::text FROM console.fn_lote_contribuyentes_telegram(42,'{op}') x;"
             n = f.states[f._key(42, None, '42')].nonce
-            await f.callback(a, query(f'{prefix}:lt:{n}:4'), f'{prefix}:lt:{n}:4', 42, None, '42')
-            await f.callback(a, query(f'{prefix}:lc:{n}'), f'{prefix}:lc:{n}', 42, None, '42')
+            mark = query(f'{prefix}:lt:{n}:4')
+            await f.callback(a, mark, mark.data, 42, None, '42')
+            done = next(cb for _, cb in botones(mark.edit_message_text.await_args.kwargs['reply_markup'])
+                        if cb.startswith(f'{prefix}:lc:'))
+            await f.callback(a, query(done), done, 42, None, '42')
             await f.text(a, msg('07/2026')); await confirm_period(f, a, 42, '42')
             assert fake.sql[-1] == f"SELECT console.fn_comarb_deducciones_lote_telegram(42,'07/2026','{op}',ARRAY[4]::bigint[])::text;"
     asyncio.run(scenario())
@@ -228,8 +231,12 @@ def test_preparar_por_lote_encola_tildados_por_periodo_y_explica_los_que_no():
         assert 'no se pueden elegir' not in lista['text']
         assert [cb for _, cb in botones(lista['reply_markup']) if ':lt:' in cb] == [f"pp:lt:{f.states[f._key(42, None, '42')].nonce}:1"]
         n = f.states[f._key(42, None, '42')].nonce
-        await f.callback(a, query(f'pp:la:{n}'), f'pp:la:{n}', 42, None, '42')
-        await f.callback(a, query(f'pp:lc:{n}'), f'pp:lc:{n}', 42, None, '42')
+        mark = query(f'pp:la:{n}')
+        await f.callback(a, mark, mark.data, 42, None, '42')
+        done = next(cb for _, cb in botones(mark.edit_message_text.await_args.kwargs['reply_markup'])
+                    if cb.startswith('pp:lc:'))
+        await f.callback(a, query(done), done, 42, None, '42')
+        n = f.states[f._key(42, None, '42')].nonce
         m = msg('10/2026'); await f.text(a, m); await confirm_period(f, a, 42, '42')
         assert fake.sql[-1] == "SELECT console.fn_portal_iva_preparar_revision_telegram(42,'10/2026',ARRAY[1]::bigint[])::text;"
         await f.callback(a, query(f'pp:am:{n}'), f'pp:am:{n}', 42, None, '42')

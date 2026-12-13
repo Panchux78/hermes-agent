@@ -31,6 +31,7 @@ from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.bot_run_history import BotRunHistory, RunHandle
 from plugins.platforms.telegram.documentos_contabot import CODIGO_CUOTA, archivo_guardado, mensaje_si_cuota
 from plugins.platforms.telegram.contributor_selector import (
+    begin_contributor_offer,
     BATCH_PROMPT, PICK_AT_LEAST_ONE, add_contributor, consume_selection_command, include_unavailable, selection_actions, selection_command,
     CONTRIBUTOR_PROMPT,
     ContributorOffer,
@@ -491,7 +492,9 @@ class PortalIvaFlow:
                 await query.answer("Esa selección ya no está vigente.")
                 return True
             await query.answer()
-            await self._finish_clients(state, sender(adapter, chat_id, thread_id))
+            if (self.states.get(key) is state and state.nonce == done.group(1)
+                    and state.stage in {"client", "batch_clients"}):
+                await self._finish_clients(state, sender(adapter, chat_id, thread_id))
             return True
         cancel = re.fullmatch(r"pi:cancel:([0-9a-f]{10})", data)
         if cancel:
@@ -548,7 +551,10 @@ class PortalIvaFlow:
             await self._reject(user_id=user_id, operation=state.operation, key_material=f"revalidate:{state.nonce}:{selected_id}", code="contribuyente_no_autorizado", text=reason)
             return True
         await query.answer("Contribuyente seleccionado")
-        await self._select(adapter, chat_id, thread_id, state, found[0])
+        if (self.states.get(key) is state and state.nonce == select.group(1)
+                and state.stage in {"client", "batch_clients"}):
+            begin_contributor_offer(state)
+            await self._select(adapter, chat_id, thread_id, state, found[0])
         return True
 
     async def _captcha_text(self, adapter, message, state, chat_id, thread_id):
@@ -612,6 +618,7 @@ class PortalIvaFlow:
         if batch and selection_command(message.text) == "listo":
             await self._finish_clients(state, sender(adapter, chat_id, thread_id))
             return True
+        nonce = begin_contributor_offer(state)
         try:
             raw_candidates = await asyncio.to_thread(self._search, message.text or "", state.user_id, *self._alcance(state))
             candidates = [item for item in raw_candidates if item.get("access_id")]
@@ -622,7 +629,6 @@ class PortalIvaFlow:
             await self._send(adapter, chat_id, "No pude consultar la base canónica. Probá nuevamente.", thread_id)
             return True
         term = message.text or ""
-        state.candidates = {}
         rows = include_unavailable(candidates, raw_candidates)
         for row in rows:
             if row.get('elegible') is False:
@@ -630,7 +636,7 @@ class PortalIvaFlow:
                 row['motivo'] = reason
                 if state.operation == "descargar-lote" and len(rows) == 1:
                     state.excluded_clients[int(row['id'])] = f"{row['nombre']}: {reason}"
-        if self.states.get(key) is not state:
+        if self.states.get(key) is not state or state.nonce != nonce:
             return True
         offer = ContributorOffer.from_rows(rows)
         state.candidates = offer.candidates

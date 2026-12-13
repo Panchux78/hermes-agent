@@ -331,6 +331,14 @@ class ComarbDeduccionesFlow:
         parts = data.split(":")
         key = self._key(chat_id, thread_id, user_id)
         if parts[1] in ("uno", "cartera", "lote"):
+            previous = self.states.get(key)
+            if parts[1] == "cartera" and (
+                not previous or previous.stage != "lote" or not self.cartera_en_selector
+                or previous.lote.marcados or len(parts) != 3 or parts[2] != previous.nonce
+                or time.monotonic() - previous.created_at > _STATE_TTL_SECONDS
+            ):
+                await query.answer("Esa lista ya no está vigente. Volvé a empezar desde el menú.")
+                return True
             try:
                 await asyncio.to_thread(self._scope().require_actor, user_id)
                 await asyncio.to_thread(self._scope().require_permission, user_id, "operaciones.ejecutar")
@@ -345,6 +353,12 @@ class ComarbDeduccionesFlow:
             except Exception:
                 await query.answer("No disponible")
                 await adapter._bot.send_message(chat_id=chat_id, text=f"No pude verificar tu acceso en la base. No se consultó {self.organismo}.")
+                return True
+            if parts[1] == "cartera" and (
+                self.states.get(key) is not previous or previous.stage != "lote"
+                or previous.nonce != parts[2] or previous.lote.marcados
+            ):
+                await query.answer("Esa lista ya no está vigente. Volvé a empezar desde el menú.")
                 return True
             nonce = secrets.token_hex(4)
             if parts[1] == "lote":
@@ -372,13 +386,18 @@ class ComarbDeduccionesFlow:
                 lambda text, reply_markup=None: adapter._bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup))
             return True
         if parts[1] == "cancel":
-            if state and len(parts) == 3 and parts[2] == state.nonce:
-                self.states.pop(key, None)
+            if (not state or len(parts) != 3 or parts[2] != state.nonce
+                    or time.monotonic() - state.created_at > _STATE_TTL_SECONDS):
+                await query.answer("Esa selección ya no está vigente.")
+                return True
+            self.states.pop(key, None)
             await query.answer("Cancelado")
             await adapter._bot.send_message(chat_id=chat_id, text=f"Cancelado. No se consultó {self.organismo}.", reply_markup=self._back())
             return True
         if parts[1] == "select" and len(parts) == 4:
-            if not state or state.nonce != parts[2] or state.offer is None or not parts[3].isdigit():
+            if (not state or state.stage != "buscar" or state.nonce != parts[2]
+                    or time.monotonic() - state.created_at > _STATE_TTL_SECONDS
+                    or state.offer is None or not parts[3].isdigit()):
                 await query.answer("Esa selección ya no está vigente.")
                 return True
             picked = state.offer.pick(int(parts[3]))
@@ -386,7 +405,8 @@ class ComarbDeduccionesFlow:
                 await query.answer("Esta opción ya no está disponible.")
                 return True
             fresh = await asyncio.to_thread(self._scope().by_id, user_id, int(parts[3]))
-            if self.states.get(key) is not state or state.stage != "buscar":
+            if (self.states.get(key) is not state or state.stage != "buscar" or state.nonce != parts[2]
+                    or time.monotonic() - state.created_at > _STATE_TTL_SECONDS):
                 await query.answer("Esa selección ya no está vigente.")
                 return True
             if len(fresh) != 1:
@@ -394,8 +414,11 @@ class ComarbDeduccionesFlow:
                 await adapter._bot.send_message(chat_id=chat_id, text=self.rechazos["sin_acceso"], reply_markup=self._back())
                 state.offer = None
                 return True
+            nonce = secrets.token_hex(5)
+            state.nonce, state.offer = nonce, None
             await query.answer()
-            await self._chosen_contributor(adapter, chat_id, state, fresh[0])
+            if self.states.get(key) is state and state.stage == "buscar" and state.nonce == nonce:
+                await self._chosen_contributor(adapter, chat_id, state, fresh[0])
             return True
         if parts[1] == "stop" and len(parts) == 3 and parts[2].isdigit():
             actor = FiscalScope._telegram_id(user_id)
@@ -448,6 +471,8 @@ class ComarbDeduccionesFlow:
                 await msg.reply_text(text or PICK_AT_LEAST_ONE,
                                      reply_markup=self._selection_start_keyboard(state.nonce))
                 return True
+            nonce = secrets.token_hex(5)
+            state.nonce = state.lote.nonce = nonce
             rows = []
             try:
                 search = getattr(self._scope(), 'search', None)
@@ -458,6 +483,8 @@ class ComarbDeduccionesFlow:
             except RuntimeError:
                 # The authorized list still supports the local name and CUIT filter.
                 logger.warning("No se pudo ampliar el filtro de contribuyentes por alias.")
+            if self.states.get(key) is not state or state.nonce != nonce or state.stage != "lote":
+                return True
             state.lote.filtrar(msg.text, (int(row['id']) for row in rows))
             state.created_at = time.monotonic()
             await msg.reply_text(state.lote.texto(self._lote_titulo()), reply_markup=state.lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector))
@@ -466,6 +493,8 @@ class ComarbDeduccionesFlow:
             await msg.reply_text("Tocá «Sí, consultar» o «Cancelar» en el mensaje anterior. No se consultó ningún organismo.")
             return True
         if state.stage == "buscar":
+            nonce = secrets.token_hex(5)
+            state.nonce, state.offer = nonce, None
             try:
                 rows = await asyncio.to_thread(self._scope().search, user_id, msg.text)
             except InvalidCuit:
@@ -474,7 +503,7 @@ class ComarbDeduccionesFlow:
             except Exception:
                 await msg.reply_text(f"No pude buscar en la base. No se consultó {self.organismo}.")
                 return True
-            if self.states.get(key) is not state:
+            if self.states.get(key) is not state or state.nonce != nonce:
                 return True
             offer = ContributorOffer.from_rows(rows)
             state.offer = offer
@@ -606,10 +635,16 @@ class ComarbDeduccionesFlow:
             await adapter._bot.send_message(chat_id=chat_id, text=text,
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"), callback_data=f"{self.callback_prefix}:cancel:{state.nonce}")]]))
             return True
+        keyboard = state.lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector)
+        if not any(button.callback_data == ":".join(parts) for row in keyboard.inline_keyboard for button in row):
+            await query.answer("Esta opción ya no está disponible.")
+            return True
         aviso = state.lote.accion(ACCIONES[parts[1]], parts[3] if len(parts) > 3 else None)
+        state.nonce = state.lote.nonce = secrets.token_hex(5)
+        keyboard = state.lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector)
         await query.answer(aviso or "")
         try:
-            await query.edit_message_text(state.lote.texto(self._lote_titulo()), reply_markup=state.lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector))
+            await query.edit_message_text(state.lote.texto(self._lote_titulo()), reply_markup=keyboard)
         except Exception:
             pass
         return True

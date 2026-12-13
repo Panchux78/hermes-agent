@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from plugins.platforms.telegram.contributor_selector import ContributorOffer, CONTRIBUTOR_PROMPT
-from plugins.platforms.telegram.contributor_selector import consume_selection_command
+from plugins.platforms.telegram.contributor_selector import begin_contributor_offer, consume_selection_command
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.fiscal_scope import validate_search_term
 from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
@@ -545,12 +545,14 @@ class ConstanciasFlow:
             if not candidate:
                 await query.answer("Esta opción ya no está disponible.")
                 return True
-            state.study_id = self._number(candidate["study_id"])
-            state.contributor_id = self._number(candidate["id"])
-            state.cuit = str(candidate["cuit"])
-            state.slug = str(candidate["slug"])
             await query.answer()
-            await self._start(adapter, state, key, query.message, chat_id, thread_id)
+            if self.states.get(key) is state and state.nonce == parts[2] and state.stage == "search":
+                state.study_id = self._number(candidate["study_id"])
+                state.contributor_id = self._number(candidate["id"])
+                state.cuit = str(candidate["cuit"])
+                state.slug = str(candidate["slug"])
+                state.stage = "running"
+                await self._start(adapter, state, key, query.message, chat_id, thread_id)
             return True
         await query.answer("Esta opción ya no está disponible.")
         return True
@@ -581,13 +583,14 @@ class ConstanciasFlow:
             return True
         if state.stage == "search" and await consume_selection_command(self.states, key, message.text, message.reply_text):
             return True
+        nonce = begin_contributor_offer(state)
         try:
             rows = await asyncio.to_thread(self._search, int(state.user_id), message.text or "")
             offer = ContributorOffer.from_rows(rows)
         except Exception:
             await message.reply_text("No pude buscar el contribuyente. Reintentá en unos minutos.")
             return True
-        if self.states.get(key) is not state:
+        if self.states.get(key) is not state or state.nonce != nonce:
             return True
         state.candidates = offer.candidates
         if offer.single is not None:
@@ -596,8 +599,10 @@ class ConstanciasFlow:
             state.contributor_id = self._number(candidate["id"])
             state.cuit = str(candidate["cuit"])
             state.slug = str(candidate["slug"])
+            state.stage = "running"
             progress = await message.reply_text("Iniciando consulta…")
-            await self._start(adapter, state, key, progress, message.chat_id, getattr(message, "message_thread_id", None))
+            if self.states.get(key) is state:
+                await self._start(adapter, state, key, progress, message.chat_id, getattr(message, "message_thread_id", None))
             return True
         await message.reply_text(offer.message, reply_markup=self._candidate_keyboard(rows, state.nonce))
         return True

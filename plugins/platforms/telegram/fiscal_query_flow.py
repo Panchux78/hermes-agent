@@ -17,7 +17,7 @@ import time
 from pathlib import Path as _Path
 from typing import Dict, Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
-from plugins.platforms.telegram.contributor_selector import consume_selection_command, include_unavailable
+from plugins.platforms.telegram.contributor_selector import begin_contributor_offer, consume_selection_command, include_unavailable
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.fiscal_execution import freeze_credentials, terminate_owned_group
 from plugins.platforms.telegram.fiscal_runtime import browser_environment, excel_library_path, require_fiscal_runtime, unavailable_message
@@ -150,6 +150,7 @@ class FiscalQueryFlow:
         # La cola de CCMA y SCT (#219) acepta el acceso con la regla de Mis Retenciones, que no exige
         # Responsable Inscripto. Con la regla de Portal IVA, un monotributista quedaba sin acceso y
         # el pedido no se podía encolar.
+        nonce = state.nonce
         rows = await asyncio.to_thread(self.catalog._by_id, item_id, state.user_id, 'mis-retenciones')
         if not rows:
             await self.send(chat_id, 'La opción ya no tiene un acceso ARCA válido. Probá otra búsqueda.')
@@ -160,7 +161,7 @@ class FiscalQueryFlow:
         if rows[0].get('access_id') is None or rows[0].get('representative_id') is None:
             await self.send(chat_id, 'La opción ya no tiene un acceso ARCA válido. Probá otra búsqueda.')
             return False
-        if self._workflow_menu_state.get(key) is not state:
+        if self._workflow_menu_state.get(key) is not state or state.nonce != nonce:
             return False
         state.slug, state.cuit = rows[0]["slug"], rows[0]["cuit"]
         state.contributor_id = item_id
@@ -198,7 +199,8 @@ class FiscalQueryFlow:
                 return
             await query.answer()
             try:
-                if await self._select(chat_id, key, state, int(parts[2])):
+                if (self._workflow_menu_state.get(key) is state and state.nonce == parts[1]
+                        and state.stage == 'client' and await self._select(chat_id, key, state, int(parts[2]))):
                     await self._request_period(chat_id, state)
             except Exception:
                 await self.send(chat_id, 'No pude consultar la base. Probá nuevamente.')
@@ -719,9 +721,10 @@ class FiscalQueryFlow:
             if not text:
                 await self.send(chat_id, CONTRIBUTOR_PROMPT)
                 return True
+            nonce = begin_contributor_offer(state)
             try:
                 rows = await asyncio.to_thread(self.catalog._search, text, state.user_id, 'mis-retenciones')
-                if self._workflow_menu_state.get(state_key) is not state:
+                if self._workflow_menu_state.get(state_key) is not state or state.nonce != nonce:
                     return True
                 eligible = [row for row in rows if row.get('elegible') is not False
                             and row.get('access_id') is not None and row.get('representative_id') is not None]

@@ -1,10 +1,14 @@
 """Acceptance matrix from the visible ContaBot Telegram menu (#243)."""
 import asyncio
+import base64
+import json
+import re
 from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.agip_ddjj_flow import AgipDdjjFlow
@@ -14,6 +18,7 @@ from plugins.platforms.telegram.comarb_ddjj_flow import ComarbPresentadasFlow
 from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow
 from plugins.platforms.telegram.conciliacion_mayor_flow import ConciliacionMayorFlow
 from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
+from plugins.platforms.telegram.contributor_selector import ContributorOffer, Lote
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
 from plugins.platforms.telegram.cruce_iva_meses_flow import CruceIvaMesesFlow
 from plugins.platforms.telegram.fiscal_query_flow import FiscalQueryFlow
@@ -87,12 +92,17 @@ ENTRIES = (
     Entry('conciliacion-mayor', 'bancos', 'cm:start', 'conciliacion_mayor', 'cm'),
 )
 CASES = ('una', 'varias', 'ninguna', 'repetido', 'no-elegible')
+# These functions' identity queries omit people outside the actor's scope.
+# Operation-specific conditions (files, period, access to download) come later.
+IDENTITY_ONLY = {'vencimientos', 'constancias', 'cruce-iva', 'cruce-varios-meses',
+                 'conciliacion-mayor', 'apoc-uno', 'apoc-varios', 'borrador-iva-iibb',
+                 'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades'}
 FIRST = dict(id=71, nombre='Luisa Duragoma Accesorios Norte', cuit='20000000001', slug='accesorios',
              study_id=1, access_id=25, holder_cuit='20000000001', representative_id=71, relation_id=5)
 SECOND = dict(FIRST, id=72, nombre='Luisa de Ejemplo', cuit='20000000002', slug='segunda')
 THIRD = dict(FIRST, id=73, nombre='Medi de Ejemplo', cuit='20000000003', slug='media')
 DENIED = dict(FIRST, id=74, nombre='Cuenta Sin Alcance Norte', cuit='20000000004', slug='sin-alcance',
-              access_id=None, elegible=False, motivo='Falta habilitación de prueba.')
+              access_id=None)
 FOURTH = dict(FIRST, id=75, nombre='Medi Sur de Ejemplo', cuit='20000000005', slug='media-sur')
 ROWS = (FIRST, SECOND, THIRD, FOURTH, DENIED)
 
@@ -120,23 +130,24 @@ class Harness:
         adapter.send = self.gateway_send
         adapter.send_document = AsyncMock(side_effect=AssertionError('Envío fuera de la selección'))
         adapter._pdf_security_flow = SimpleNamespace(_key=lambda *_: '', states={}, text=AsyncMock(return_value=False))
-        scope = SimpleNamespace(require_actor=lambda *_: None, require_permission=lambda *_: None,
-                                search=lambda _, t: self.search(t), by_id=lambda _, cid: self.by_id(cid),
-                                visible=lambda _, t: self.search(t))
         adapter._portal_iva_flow = portal = PortalIvaFlow(executor=tmp_path/'portal_iva.py')
         for name in ('portal_iva.py', 'portal_iva_ddjj.py', 'mis_comprobantes.py', 'mis_retenciones.py'):
             (tmp_path/name).touch()
         portal.available = lambda: True
         portal.batch_executor = tmp_path/'portal_iva.py'
-        fiscal_scope = SimpleNamespace(**vars(scope))
-        fiscal_scope.search = lambda _, term: [row for row in self.search(term) if row.get('elegible', True)]
+        fiscal_scope = SimpleNamespace(require_actor=lambda *_: None, require_permission=lambda *_: None,
+                                       search=lambda _, term: self.search(term),
+                                       by_id=lambda _, cid: self.by_id(cid),
+                                       visible=lambda _, term: self.search(term))
         portal._scope = lambda *_: fiscal_scope
         portal._query = portal._write = self.unexpected_db
         portal._iva_reason = lambda *_: 'sin_consultar'
         portal._reject = AsyncMock()
         adapter._fiscal_query_flow = FiscalQueryFlow(portal)
         adapter._agip_ddjj_flow = agip = AgipDdjjFlow()
-        agip._scope = lambda: fiscal_scope
+        agip_scope = SimpleNamespace(**vars(fiscal_scope))
+        agip_scope.search = lambda _, term: [row for row in self.search(term) if row['access_id']]
+        agip._scope = lambda: agip_scope
         agip._query = self.unexpected_db
         agip._reject = AsyncMock()
         for key, factory in {
@@ -147,32 +158,25 @@ class Harness:
             'agip_deducciones': AgipDeduccionesFlow,
             'comarb_deducciones': ComarbDeduccionesFlow,
         }.items():
-            setattr(adapter, f'_{key}_flow', self.with_scope(factory(), scope))
+            setattr(adapter, f'_{key}_flow', self.with_db(factory()))
         adapter._provinciales_iibb_flows = {
-            prefix: self.with_scope(ProvincialDeduccionesFlow(name), scope) for name, (_, _, prefix) in PROVINCIAS.items()
+            prefix: self.with_db(ProvincialDeduccionesFlow(name)) for name, (_, _, prefix) in PROVINCIAS.items()
         }
-        adapter._provinciales_iibb_flows['pp'] = self.with_scope(PrepararLoteFlow(), scope)
+        adapter._provinciales_iibb_flows['pp'] = self.with_db(PrepararLoteFlow())
         adapter._vencimientos_flow = VencimientosFlow()
         adapter._constancias_flow = const = ConstanciasFlow()
-        const._studies = lambda *_: []
         const._begin = lambda _actor, _study, cid, _confirmation: self.accepted.append(cid) or 1
         const._poll = AsyncMock(return_value=None)
         adapter._cruce_iva_flow = CruceIvaFlow()
-        adapter._cruce_iva_meses_flow = meses = CruceIvaMesesFlow()
-        meses._call = lambda _actor, action: {} if action == 'activo' else self.unexpected_db(action)
+        adapter._cruce_iva_meses_flow = CruceIvaMesesFlow()
         adapter._conciliacion_mayor_flow = ConciliacionMayorFlow()
-        for flow in (adapter._vencimientos_flow, const, adapter._cruce_iva_flow, adapter._conciliacion_mayor_flow):
-            flow._search = lambda _actor, term: self.search(term)
-        monkeypatch.setattr(CruceIvaFlow, '_search', classmethod(lambda _class, _actor, term: self.search(term)))
+        monkeypatch.setattr(VencimientosFlow, '_query', staticmethod(self.db))
         adapter._vep_mes_flow = vep = VepMesFlow()
-        vep.directorio._search = lambda _actor, term: self.search(term)
-        vep.operar = self.vep_operation
         vep.resultado = AsyncMock(return_value=None)
         self.flow = getattr(adapter, f'_{entry.attr}_flow', None) or adapter._provinciales_iibb_flows[entry.attr]
 
-    def with_scope(self, flow, scope):
-        flow._scope = lambda: scope
-        flow._query = self.lot_query
+    def with_db(self, flow):
+        flow._query = self.db
         flow._write = self.unexpected_db
         return flow
 
@@ -181,9 +185,49 @@ class Harness:
         raise AssertionError('Operación fuera del alcance de la selección')
 
     @staticmethod
-    def lot_query(sql):
-        assert 'fn_lote_contribuyentes_telegram' in sql
-        return [dict(row) for row in ROWS]
+    def literals(sql):
+        return [base64.b64decode(value).decode() for value in re.findall(r"decode\('([^']*)','base64'\)", sql)]
+
+    def db(self, sql):
+        if 'fn_actor_telegram_vinculado(42)' in sql:
+            return [{'linked': True}]
+        if 'fn_actor_telegram_permiso(42,' in sql:
+            return [{'allowed': True}]
+        if 'fn_constancia_telegram_estudios(42)' in sql:
+            return []
+        if 'fn_lote_contribuyentes_telegram(42,' in sql:
+            return [dict(id=row['id'], nombre=row['nombre'], cuit=row['cuit'], asignado=True,
+                         elegible=bool(row['access_id']), motivo=None if row['access_id'] else 'No tiene acceso verificado.')
+                    for row in ROWS]
+        if 'fn_vep_mes_telegram(42,' in sql:
+            action = sql.split("fn_vep_mes_telegram(42,'", 1)[1].split("'", 1)[0]
+            return [{'r': self.vep_operation(action, json.loads(self.literals(sql)[0]))}]
+        if 'fn_cruce_iva_meses_telegram(42,' in sql:
+            action, _ = self.literals(sql)
+            if action == 'activo':
+                return [{}]
+            if action == 'preparar':
+                assert ',NULL,71,' in sql
+                return [dict(planillas=[{'banco': 'Banco sintético'}],
+                             meses=[dict(periodo='10/2026', rol='movimientos', bajar=True)],
+                             elegible=False, motivo_acceso='no tiene acceso ARCA verificado', activo=None)]
+        if 'fn_cruce_iva_telegram_planillas(42,71)' in sql:
+            return []
+        if any(f'console.{function}(' in sql for function in (
+            'fn_buscar_contribuyente_telegram', 'fn_constancia_telegram_buscar',
+            'fn_comarb_deducciones_buscar_telegram',
+        )):
+            if values := self.literals(sql):
+                rows = self.search(values[0])
+            else:
+                rows = self.by_id(int(re.search(r'42,NULL,(\d+)', sql)[1]))
+            if self.entry.key != 'vep':
+                rows = [row for row in rows if row['id'] != DENIED['id']]
+            keys = ('id', 'nombre', 'cuit', 'slug')
+            if 'fn_constancia_telegram_buscar' in sql:
+                keys += ('study_id',)
+            return [{key: row[key] for key in keys} for row in rows]
+        self.unexpected_db(sql)
 
     def search(self, term):
         self.terms.append(term)
@@ -194,15 +238,17 @@ class Harness:
 
     @staticmethod
     def by_id(cid):
-        return [dict(row) for row in ROWS if row['id'] == cid and row.get('elegible', True)]
+        return [dict(row) for row in ROWS if row['id'] == cid and row['access_id']]
 
-    async def vep_operation(self, _actor, action, **data):
+    def vep_operation(self, action, data):
         if action == 'config':
             return {'editable': False}
         if action == 'recientes':
             return []
         if action == 'clientes':
-            return [{'cid': int(data['q'])}] if self.by_id(int(data['q'])) else []
+            q = data['q'].casefold()
+            return [dict(cid=row['id'], nombre=row['nombre']) for row in ROWS if row['access_id']
+                    and (q in row['nombre'].casefold() or q == str(row['id']))][:50]
         if action == 'iniciar':
             assert self.by_id(data['cliente'])
             self.accepted.append(data['cliente'])
@@ -329,7 +375,16 @@ def test_menu_contributor_matrix(entry, case, monkeypatch, tmp_path):
                 await h.click(button)
                 assert h.selected() == [71]
                 if entry.mode == 'casillas':
-                    assert 'ya estaba' in h.ack[-1]
+                    assert 'ya no está vigente' in h.ack[-1]
+        elif entry.key in IDENTITY_ONLY:
+            await h.type('Sin Alcance')
+            assert not h.subjects() and not h.selected()
+            assert 'No encontré contribuyentes' in h.messages[-1][0]
+            assert DENIED['nombre'] not in h.messages[-1][0]
+            cancel = next(cb for cb in h.last_buttons() if ':cancel:' in cb)
+            await h.click(cancel.replace(':cancel:', ':select:') + ':74')
+            assert not h.selected()
+            await choose('Norte', 71)
         else:
             await h.type('Sin Alcance')
             assert not h.subjects() and h.selected() == []
@@ -402,3 +457,102 @@ def test_every_public_operational_leaf_is_classified():
         assert {cb for _, _, cb in MENU_PAGINAS[page][1]} == {
             route.submenu for route in ENTRIES if route.button == entry
         }
+
+
+def track_shared_keyboards(monkeypatch, entry):
+    shared = []
+    factory = Lote if entry.mode == 'casillas' else ContributorOffer
+    method = 'teclado' if factory is Lote else 'keyboard'
+    render = getattr(factory, method)
+
+    def capture(*args, **kwargs):
+        markup = render(*args, **kwargs)
+        shared.append(markup)
+        return markup
+
+    monkeypatch.setattr(factory, method, capture)
+    return shared
+
+
+def assert_shared_keyboard(harness, shared):
+    assert shared and harness.messages[-1][1] is shared[-1], (
+        f'{harness.entry.path}: el teclado publicado no salió del selector compartido'
+    )
+
+
+@pytest.mark.parametrize('entry', ENTRIES, ids=lambda entry: entry.key)
+def test_replaced_contributor_offer_rejects_previous_buttons(entry, monkeypatch, tmp_path):
+    h = Harness(monkeypatch, tmp_path, entry)
+    shared = track_shared_keyboards(monkeypatch, entry)
+
+    async def scenario():
+        await h.open()
+        await h.type('Luisa')
+        old = h.subjects()[71]
+        old_bulk = next((cb for cb in h.last_buttons() if ':la:' in cb), None)
+        await h.type('Norte' if old_bulk else 'Luisa')
+        new = h.subjects()[71]
+        assert new != old
+        assert_shared_keyboard(h, shared)
+        await h.click(new.rsplit(':', 1)[0] + ':73')
+        await h.click(old)
+        if old_bulk:
+            await h.click(old_bulk)
+        assert not h.selected()
+        await h.click(new)
+        assert h.selected() == [71]
+
+    asyncio.run(scenario())
+
+
+def test_vencimientos_rejects_button_after_ttl(monkeypatch, tmp_path):
+    h = Harness(monkeypatch, tmp_path, next(e for e in ENTRIES if e.key == 'vencimientos'))
+
+    async def scenario():
+        await h.open()
+        await h.type('Luisa')
+        button = h.subjects()[71]
+        h.state().created_at -= h.flow.TTL + 1
+        await h.click(button)
+        assert not h.selected() and 'venció' in h.ack[-1]
+
+    asyncio.run(scenario())
+
+
+def test_cruce_varios_meses_shows_download_reason_from_period_plan(monkeypatch, tmp_path):
+    h = Harness(monkeypatch, tmp_path, next(e for e in ENTRIES if e.key == 'cruce-varios-meses'))
+
+    async def scenario():
+        await h.open()
+        await h.type('Duragoma')
+        assert h.selected() == [71]
+        await h.type('10/2026 a 10/2026')
+        assert 'no tiene acceso ARCA verificado' in h.messages[-1][0]
+        assert any(cb.startswith('cxm:go:') for cb in h.last_buttons())
+
+    asyncio.run(scenario())
+
+
+def test_control_rejects_private_picker_even_with_shared_import(monkeypatch, tmp_path):
+    entry = next(e for e in ENTRIES if e.key == 'vencimientos')
+    h = Harness(monkeypatch, tmp_path, entry)
+    shared = track_shared_keyboards(monkeypatch, entry)
+
+    async def private_picker(_adapter, message):
+        rows = h.flow._search(message.from_user.id, message.text)
+        state = h.state()
+        state.candidates = {row['id']: row for row in rows}
+        buttons = [[InlineKeyboardButton(row['nombre'], callback_data=f"ve:select:{state.nonce}:{row['id']}")]
+                   for row in rows]
+        await message.reply_text('Elegí un contribuyente', reply_markup=InlineKeyboardMarkup(buttons))
+        return True
+
+    async def scenario():
+        await h.open()
+        monkeypatch.setattr(h.flow, 'text', private_picker)
+        await h.type('Luisa')
+        assert set(h.subjects()) == {71, 72}
+        with pytest.raises(AssertionError, match='Vencimientos.*selector compartido'):
+            assert_shared_keyboard(h, shared)
+
+    asyncio.run(scenario())

@@ -19,7 +19,7 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from plugins.platforms.telegram.contributor_selector import consume_selection_command
+from plugins.platforms.telegram.contributor_selector import begin_contributor_offer, consume_selection_command
 from plugins.platforms.telegram.menu_buttons import aligned_menu_label, menu_label
 from plugins.platforms.telegram.ccma_artifact import nombre_guardado, vencimientos_destino
 from plugins.platforms.telegram import documentos_contabot as documentos
@@ -320,7 +320,8 @@ class VencimientosFlow:
                 reply_markup=self._cancel(state.nonce),
             )
             return True
-        if not state or len(parts) < 3 or parts[2] != state.nonce:
+        if (not state or len(parts) < 3 or parts[2] != state.nonce
+                or time.monotonic() - state.created_at > self.TTL):
             await query.answer("Esta consulta venció. Iniciá una nueva.")
             return True
         if parts[1] == "cancel":
@@ -375,12 +376,16 @@ class VencimientosFlow:
         if getattr(state, "stage", "search") == "format":
             await self._ask_format(message, state, edit=False)
             return True
+        nonce = begin_contributor_offer(state)
         try:
             rows = await asyncio.to_thread(self._search, int(state.user_id), message.text or "")
         except Exception:
-            self.states.pop(key, None); await message.reply_text("No pude consultar los vencimientos. Probá nuevamente más tarde."); return True
+            if self.states.get(key) is state and state.nonce == nonce:
+                self.states.pop(key, None)
+                await message.reply_text("No pude consultar los vencimientos. Probá nuevamente más tarde.")
+            return True
         offer = ContributorOffer.from_rows(rows)
-        if self.states.get(key) is not state:
+        if self.states.get(key) is not state or state.nonce != nonce:
             return True
         state.candidates = offer.candidates
         if offer.single is not None:
