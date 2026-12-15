@@ -240,15 +240,32 @@ def test_portal_iva_encola_con_la_casilla_marcada_y_la_huella_revisada():
     asyncio.run(scenario())
 
 
-def test_portal_iva_avisa_si_la_informacion_cambio_despues_de_revisarla():
+def test_portal_iva_actualiza_la_revision_y_pide_otra_aceptacion():
     async def scenario():
-        f, fake = _preparar([[{'estado': 'autorizacion_invalidada'}]])
+        revision = {'estado': 'ok', 'texto': TEXTO, 'huella': 'bc' * 32,
+                    'registros': [{'id_contribuyente': 1, 'contribuyente': 'RI Sintético', 'cuit': '30000000017',
+                                   'periodo': '10/2026', 'configuracion': {'prorrateo': True, 'modalidad': 'global',
+                                                                          'importador': False, 'exportador': False}}]}
+        f, fake = _preparar([[{'estado': 'autorizacion_invalidada'}], [revision],
+                            [{'estado': 'encolada', 'id_lectura': 8, 'solicitados': 1, 'no_incluidos': []}]])
         a = adapter()
         n, _ = await _hasta_la_autorizacion(f, a)
         await f.callback(a, query(f'pp:am:{n}'), f'pp:am:{n}', 42, None, '42')
         await f.callback(a, query(f'pp:au:{n}'), f'pp:au:{n}', 42, None, '42')
-        assert a._bot.send_message.await_args.kwargs['text'] == autorizacion_fiscal.INVALIDADA
-        assert f._key(42, None, '42') not in f.states and not f._watch.await_count
+        texto = a._bot.send_message.await_args.kwargs['text']
+        assert 'Revisión actualizada. No se inició la preparación.' in texto
+        assert 'Prorrateo: sí · global' in texto and f"☐ {TEXTO['casilla']}" in texto
+        estado = f.states[f._key(42, None, '42')]
+        nuevo = estado.nonce
+        assert nuevo != n and estado.periodo == '10/2026' and not f._watch.await_count
+        assert estado.autorizacion['marcada'] is False and estado.autorizacion['huella'] == revision['huella']
+        for intento in (n, nuevo):
+            await f.callback(a, query(f'pp:au:{intento}'), f'pp:au:{intento}', 42, None, '42')
+        assert len(fake.sql) == 5 and not f._watch.await_count
+        await f.callback(a, query(f'pp:am:{nuevo}'), f'pp:am:{nuevo}', 42, None, '42')
+        await f.callback(a, query(f'pp:au:{nuevo}'), f'pp:au:{nuevo}', 42, None, '42')
+        assert revision['huella'] in fake.sql[-1]
+        assert 'En espera de Portal IVA.' in a._bot.send_message.await_args.kwargs['text']
     asyncio.run(scenario())
 
 

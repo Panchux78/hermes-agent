@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from pathlib import Path
 from typing import Any
@@ -65,6 +66,10 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
 
     async def _respuesta(self,send,state,period,answer):
         estado = answer.get('estado') if answer else None
+        if state.autorizacion and estado in ('autorizacion_invalidada', 'texto_desactualizado',
+                                             'sin_configuracion', 'sin_candidatos'):
+            state.nonce = secrets.token_hex(4)
+            return await self._pedir_autorizacion(state, period, send, anterior=state.autorizacion)
         if estado=='sin_configuracion':
             from plugins.platforms.telegram.iva_configuracion import dividir
             text='No se inició ARCA. Completá las fichas antes de preparar:\n'+'\n'.join(f"• {r['nombre']}: {r['motivo']}" for r in self._no_incluidos(answer.get('no_incluidos') or []))
@@ -97,7 +102,7 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
             return True
         return await self._pedir_autorizacion(state,period,send)
 
-    async def _pedir_autorizacion(self,state,period,send):
+    async def _pedir_autorizacion(self,state,period,send, *, anterior=None):
         from plugins.platforms.telegram.iva_configuracion import dividir
         actor = FiscalScope._telegram_id(state.user_id)
         try:
@@ -115,13 +120,16 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
             await send('No hay nada para crear en ARCA con esa selección, o no pude armar la revisión. No se ingresó a ARCA.' if rev is not None else
                        'No pude armar la revisión de lo que se va a hacer. No se ingresó a ARCA.',reply_markup=self._back())
             return True
+        cambios = self._cambios_revision(anterior, aut, registros) if anterior else ''
         pedidos = len(state.lote.elegidos) if state.modo=='lote' else 1
         detalle = (f'ARCA › Preparar › Portal IVA · {period}\nRevisión y autorización\n\n'
+                   f'{cambios}'
                    f'Se va a crear el período en Portal IVA, si no existe, e importar los comprobantes de ARCA para '
                    f'{len(registros)} de {pedidos} contribuyentes:\n'
                    + '\n'.join(f"• {r.get('contribuyente')} · CUIT {r.get('cuit')} · {r.get('periodo')}" for r in registros)
                    + ('\n\nEl resto no se incluye: le falta completar la ficha o no tiene un acceso ARCA utilizable.' if pedidos>len(registros) else '')
                    + '\n\nNo se presenta ninguna declaración jurada.')
+        aut['registros'] = registros
         aut['accion'] = f'Autorizar y crear en ARCA · {len(registros)}'
         partes = dividir(autorizacion_fiscal.mensaje(detalle,aut),3300)
         # El detalle largo va antes; el mensaje con la casilla y los botones es el último y es corto.
@@ -134,6 +142,28 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
         self.states[state.clave]=state
         await send(autorizacion_fiscal.mensaje(aut['detalle'],aut),reply_markup=autorizacion_fiscal.teclado(self.callback_prefix,state.nonce,aut,aut['accion']))
         return True
+
+    @staticmethod
+    def _cambios_revision(anterior, aut, registros):
+        from plugins.platforms.telegram.iva_configuracion import resumen
+        previos = {r['id_contribuyente']: r for r in anterior.get('registros', [])}
+        cambios = []
+        for r in registros:
+            previo = previos.pop(r['id_contribuyente'], None)
+            if previo is None:
+                cambios.append(f"Ahora se incluye · {r['contribuyente']}")
+            elif r.get('configuracion') != previo.get('configuracion'):
+                detalle = resumen({'faltantes': [], 'valor': r['configuracion']})
+                cambios.append(f"Cambió la configuración de IVA de {r['contribuyente']}.\n{detalle}")
+            elif r.get('contribuyente') != previo.get('contribuyente'):
+                cambios.append(f"Cambió el nombre registrado · {r['contribuyente']}")
+        if previos:
+            cambios.append(f"{len(previos)} de los clientes de la revisión anterior ya no se pueden incluir.")
+        if aut['version'] != anterior['version']:
+            cambios.append('Cambió el texto que vas a autorizar.')
+        if not cambios:
+            cambios.append('Se actualizó la información fiscal que se va a usar.')
+        return 'Revisión actualizada. No se inició la preparación.\n' + '\n'.join(cambios) + '\n\n'
 
     async def callback(self, adapter, query, data: str, chat_id: Any, thread_id: Any, user_id: str) -> bool:
         parts = data.split(':')
@@ -157,8 +187,9 @@ class PrepararLoteFlow(ComarbDeduccionesFlow):
             if not aut['marcada']:
                 await autorizacion_fiscal.avisar_sin_marcar(query,send,aut)
                 return True
-            await query.answer('Autorizado')
+            # Retirar el botón antes del primer await: dos clics no pueden tomar la misma aceptación.
             self.states.pop(key,None)
+            await query.answer('Confirmación recibida')
             try:
                 await query.edit_message_reply_markup(reply_markup=None)
             except Exception:
