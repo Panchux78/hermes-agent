@@ -22,6 +22,7 @@ ARCA_CONSULTAS = (
 )
 ARCA_PREPARAR = (
     ('🧾', 'Portal IVA', 'pp:lote'),
+    ('📄', 'DDJJ IVA', 'dc:uno'),
     ('🖨️', 'F.8010 · Controladores fiscales', 'om:panel_f8010'),
     ('🚢', 'Despachos de importación', 'om:panel_despachos'),
     ('📝', 'Borrador IVA e IIBB', 'pa:uno'),
