@@ -24,6 +24,8 @@ def resumen_padron(row):
     papel=r.get('papel')=='Borrador IVA e IIBB'
     head='Borrador IVA e IIBB · '+row['periodo']+' · '+row['nombre']
     if row['estado']!='terminada':return head+'\n'+row['progreso']
+    if papel and r.get('filas_csv_omitidas'):
+        return head+'\n'+row['progreso']+'\nEl Excel también queda en Documentos y Operaciones.'
     if papel:
         n,e=r.get('compras_clasificadas',0),r.get('excepciones_iva',0)
         texto=f"\n{n} {'compra clasificada' if n==1 else 'compras clasificadas'} y {e} {'excepción' if e==1 else 'excepciones'} para IVA."

@@ -28,6 +28,14 @@ class ContratoPadron(TestCase):
         self.assertTrue(text.startswith('Borrador IVA e IIBB · 10/2026 · Sintética'))
         self.assertIn('68 compras clasificadas y 3 excepciones para IVA',text);self.assertNotIn('548',text)
 
+    def test_borrador_parcial_conserva_el_mismo_aviso_que_el_panel(self):
+        progreso = 'El borrador quedó incompleto. Revisá la línea de cada fila en la hoja EXCEPCIONES.'
+        texto = resumen_padron(dict(nombre='Sintética', periodo='09/2026', estado='terminada', progreso=progreso,
+                                    resultado=dict(papel='Borrador IVA e IIBB', filas_csv_omitidas=1)))
+        self.assertIn(progreso, texto)
+        self.assertIn('Documentos y Operaciones', texto)
+
+
 class FlujoPadron(IsolatedAsyncioTestCase):
     async def test_selector_ambiguo_no_salta_a_periodo(self):
         f=PadronActDomFlow();s=State('990000002','nonce','buscar','uno');key=f._key(990000002,None,s.user_id);f.states[key]=s
