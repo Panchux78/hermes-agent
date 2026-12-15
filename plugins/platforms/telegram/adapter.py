@@ -511,6 +511,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         from plugins.platforms.telegram.comarb_ddjj_flow import ComarbPresentadasFlow, ComarbPresentadasEntregas
         from plugins.platforms.telegram.sifere_actividades_flow import SifereActividadesFlow
         from plugins.platforms.telegram.padron_act_dom_flow import PadronActDomFlow
+        from plugins.platforms.telegram.portal_iva_ddjj_carga_flow import DdjjCargaFlow
         from plugins.platforms.telegram.apocrifos_flow import ApocrifosFlow
         from plugins.platforms.telegram.facturacion_flow import FacturacionFlow
         from plugins.platforms.telegram.vencimientos_avisos import VencimientosAvisos
@@ -585,6 +586,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._sifere_actividades_flow = SifereActividadesFlow(
             query_connection=lookup_connection, write_connection=verification_connection)
         self._padron_act_dom_flow = PadronActDomFlow(
+            query_connection=lookup_connection, write_connection=verification_connection)
+        self._ddjj_carga_flow = DdjjCargaFlow(
             query_connection=lookup_connection, write_connection=verification_connection)
         self._apocrifos_flow = ApocrifosFlow(
             query_connection=lookup_connection, write_connection=verification_connection)
@@ -4935,6 +4938,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         if apoc is not None and data.startswith('om:'):
             apoc.cancel_pending(cb['chat_id'], cb['thread_id'], str(query.from_user.id))
+        ddjj_carga = getattr(self, '_ddjj_carga_flow', None)
+        if data.startswith('dc:'):
+            if not await self._callback_authorized(query, cb, 'No estás autorizado para cargar DDJJ de IVA.'):
+                return
+            if ddjj_carga is None:
+                await query.answer('La carga de DDJJ de IVA no está disponible en este equipo.')
+                return
+            await ddjj_carga.callback(self, query, data, cb['chat_id'], cb['thread_id'], str(query.from_user.id))
+            return
+        if ddjj_carga is not None and data.startswith('om:'):
+            ddjj_carga.cancel_pending(cb['chat_id'], cb['thread_id'], str(query.from_user.id))
         padron = getattr(self, '_padron_act_dom_flow', None)
         if data.startswith('pa:'):
             if not await self._callback_authorized(query, cb, 'No estás autorizado para consultar el padrón.'):
@@ -6856,6 +6870,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return
             apoc = getattr(self, '_apocrifos_flow', None)
             if apoc is not None and await apoc.text(self, msg, update_id=getattr(update, 'update_id', None)):
+                return
+            ddjj_carga = getattr(self, '_ddjj_carga_flow', None)
+            if ddjj_carga is not None and await ddjj_carga.text(self, msg):
                 return
             padron = getattr(self, '_padron_act_dom_flow', None)
             if padron is not None and await padron.text(self,msg):
