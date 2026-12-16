@@ -152,6 +152,22 @@ def _topic_lane(message):
     return getattr(message, "message_thread_id", None)
 
 
+class TelegramUpdateQueue(asyncio.Queue):
+    """Let a VEP cancellation reach its pending lookup without reordering PTB handlers."""
+
+    def __init__(self, note_vep_cancellation):
+        super().__init__()
+        self._note_vep_cancellation = note_vep_cancellation
+
+    def put_nowait(self, item):
+        super().put_nowait(item)
+        if isinstance(item, Update):
+            try:
+                self._note_vep_cancellation(item)
+            except Exception as exc:
+                logger.warning("[Telegram] Could not record pending VEP cancellation (%s)", type(exc).__name__)
+
+
 class PerChatUpdateProcessor(SimpleUpdateProcessor):
     """Concurrent across chats and Telegram topics, FIFO within one topic.
 

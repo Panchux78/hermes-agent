@@ -1010,7 +1010,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         vep_mes = getattr(self, "_vep_mes_flow", None)
         actor = getattr(getattr(message, "from_user", None), "id", None)
         if vep_mes is not None and getattr(message, "chat_id", None) == actor:
-            vep_mes.cancelar_entrada(actor)
+            vep_mes.cancelar_entrada(actor, message)
         sticker = getattr(self, "_menu_avatar_sticker_file_id_cache", None)
         if sticker is None:
             sticker = self._menu_avatar_sticker_path()
@@ -3406,9 +3406,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if not self._acquire_platform_lock('telegram-bot-token', self.config.token, 'Telegram bot token'):
                 return False
             mark_live_gate_baseline(self)
-            from plugins.platforms.telegram.update_admission import TelegramApplication, build_update_processor
+            from plugins.platforms.telegram.update_admission import TelegramApplication, TelegramUpdateQueue, build_update_processor
             builder = Application.builder().token(self.config.token)
             builder.application_class(TelegramApplication, {"adapter": self})
+            builder.update_queue(TelegramUpdateQueue(self._note_pending_vep_cancellation))
             if custom_urls := bot_api_urls(self.config.extra):
                 builder = builder.base_url(custom_urls["base_url"]).base_file_url(custom_urls["base_file_url"])
                 logger.info("[%s] Using custom Telegram base_url: %s", self.name, custom_urls["base_url"])
@@ -4851,6 +4852,40 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await answer_callback(query, denial_text)
         return False
 
+    def _note_pending_vep_cancellation(self, update: Update) -> None:
+        """Record the intent only. The ordered handler still acknowledges and closes the selector."""
+        flow = getattr(self, '_vep_mes_flow', None)
+        if flow is None or not flow.sesiones:
+            return
+        query = update.callback_query
+        message = update.message if query is None else query.message
+        actor = (getattr(message, 'from_user', None) if query is None else query.from_user)
+        if actor is None or getattr(actor, 'is_bot', False) or not flow.es_chat_privado(message, actor.id):
+            return
+        nonce = None
+        if query is not None:
+            data = query.data
+            if not isinstance(data, str) or not data.startswith('vm:cancel:'):
+                return
+            nonce = data.removeprefix('vm:cancel:')
+        elif (message.text or '').strip().casefold() != 'cancelar':
+            return
+        if self._bot is None:
+            return
+        key = f'{self._bot.id}:{update.update_id}'
+        if key in self._seen_update_ids or key in self._inflight_update_ids:
+            return
+        if query is not None:
+            cb = self._callback_ctx(query)
+            if not self._is_callback_user_authorized(
+                str(actor.id), chat_id=cb['chat_id'], chat_type=str(cb['chat_type']),
+                thread_id=str(cb['thread_id']) if cb['thread_id'] is not None else None, user_name=cb['user_name'],
+            ):
+                return
+        elif not self._is_user_authorized_from_message(message):
+            return
+        flow.marcar_cancelacion(message, actor.id, nonce)
+
     async def _record_bot_rejection(self, query, *, operation: str, code: str, text: str) -> None:
         """Best effort: sólo actores internos vinculados pueden entrar al historial del estudio."""
         try:
@@ -4919,7 +4954,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         cb = self._callback_ctx(query)
         vep_mes = getattr(self, "_vep_mes_flow", None)
         if vep_mes is not None and not data.startswith("vm:") and cb["chat_type"] == "private":
-            vep_mes.cancelar_entrada(query.from_user.id)
+            vep_mes.cancelar_entrada(query.from_user.id, query.message)
         facturacion = getattr(self, '_facturacion_flow', None)
         if data.startswith('fe:'):
             if facturacion is not None and await self._callback_authorized(query,cb,'No estás autorizado para revisar facturación.'):

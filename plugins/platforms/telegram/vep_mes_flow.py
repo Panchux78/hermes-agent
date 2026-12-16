@@ -1,6 +1,7 @@
 """Lista mensual de VEP en un chat privado, con el mismo informe que el panel."""
 from __future__ import annotations
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 import json
@@ -20,6 +21,13 @@ GRUPOS={'ganancias':'Ganancias · anticipos','bienes':'Bienes Personales','iva':
 def botones(opciones):
     return InlineKeyboardMarkup([[InlineKeyboardButton(etiqueta,callback_data='vm:'+accion)] for etiqueta,accion in opciones])
 
+
+@dataclass
+class Busqueda:
+    mensaje: int | None
+    nonce_del_prompt: str | None
+
+
 class VepMesFlow:
     def __init__(self):
         self.sesiones={}
@@ -35,7 +43,7 @@ class VepMesFlow:
         return resultado
 
     async def menu(self,msg,s,actor):
-        self.cancelar_entrada(actor)
+        self.cancelar_entrada(actor, msg)
         recientes=await self.operar(actor,'recientes')
         cfg=await self.operar(actor,'config')
         opciones=[('Elegir mes','mes'),('Consultar ARCA','buscar')]
@@ -85,23 +93,26 @@ class VepMesFlow:
 
     async def callback(self,query,data):
         msg=query.message; actor=query.from_user.id
-        if msg.chat.type!='private' or msg.chat.id!=actor:
+        if not self.es_chat_privado(msg, actor):
             await query.answer()
             return
+        clave = self.clave(actor, msg)
         accion=data[3:]
-        s=self.sesiones.get(actor)
+        s=self.sesiones.get(clave)
         if accion.startswith(('select:', 'cancel:')):
             parts = accion.split(':', 2)
+            nonce_vigente = s and (parts[1] == s.get('selector_nonce') if parts[0] == 'select'
+                                   else self._cancelacion_vigente(msg, s, accion.removeprefix('cancel:')))
             if (not s or s.get('campo') != 'buscar' or s['hasta'] < monotonic()
-                    or parts[1] != s.get('selector_nonce')):
+                    or not nonce_vigente):
                 await query.answer('Esta selección ya no está vigente. Volvé a buscar.')
                 return
         await query.answer()
         if not s or s['hasta']<monotonic() or accion=='start':
-            s=self.sesiones[actor]={'mes':datetime.now(ZoneInfo('America/Argentina/Buenos_Aires')).strftime('%Y-%m'),
+            s=self.sesiones[clave]={'mes':datetime.now(ZoneInfo('America/Argentina/Buenos_Aires')).strftime('%Y-%m'),
                                     'campo':None,'hasta':monotonic()+900}
         if not accion.startswith(('select:', 'cancel:')):
-            self.cancelar_entrada(actor)
+            self.cancelar_entrada(actor, msg)
             s['hasta']=monotonic()+900
         try:
             if accion=='start':
@@ -116,7 +127,7 @@ class VepMesFlow:
             elif accion == 'buscar':
                 nonce = secrets.token_hex(5)
                 started = monotonic()
-                s.update(campo='buscar', selector_nonce=nonce, selector_started=started,
+                s.update(campo='buscar', selector_nonce=nonce, selector_started=started, nonce_del_prompt=nonce,
                          oferta=ContributorOffer.from_rows([]))
                 entrada = await msg.reply_text(
                     CONTRIBUTOR_PROMPT, reply_markup=botones([('✕  Cancelar', f'cancel:{nonce}')])
@@ -128,12 +139,13 @@ class VepMesFlow:
                 s.update(campo='dia',prompt=entrada.message_id)
             elif accion.startswith('select:'):
                 choice = re.fullmatch(r'select:([0-9a-f]{10}):([0-9]+)', accion)
-                if (choice and self.sesiones.get(actor) is s and s.get('campo') == 'buscar'
+                if (choice and self.sesiones.get(clave) is s and s.get('campo') == 'buscar'
+                        and not s.get('cancelacion_pendiente')
                         and choice[1] == s.get('selector_nonce') and s['oferta'].pick(int(choice[2]))):
                     await self._iniciar_cliente(msg, actor, s, int(choice[2]))
             elif accion.startswith('cancel:'):
-                if (self.sesiones.get(actor) is s and s.get('campo') == 'buscar'
-                        and accion == f"cancel:{s.get('selector_nonce')}"):
+                if (self.sesiones.get(clave) is s and s.get('campo') == 'buscar'
+                        and self._cancelacion_vigente(msg, s, accion.removeprefix('cancel:'))):
                     await self.menu(msg, s, actor)
             elif re.fullmatch(r'ver:\d+:\d+',accion):
                 _,jid,pagina=accion.split(':')
@@ -161,13 +173,50 @@ class VepMesFlow:
         except (RuntimeError,ValueError,KeyError):
             await msg.reply_text('No se pudo completar la consulta para tu estudio.',reply_markup=botones([('Volver','start')]))
 
-    def cancelar_entrada(self, actor):
-        if s := self.sesiones.get(actor):
-            for key in ('campo', 'prompt', 'selector_nonce', 'selector_started', 'oferta'):
+    @staticmethod
+    def clave(actor, msg=None):
+        tema = getattr(msg, 'message_thread_id', None) if getattr(msg, 'is_topic_message', False) is True else None
+        return actor if tema is None else (actor, str(tema))
+
+    @staticmethod
+    def es_chat_privado(msg, actor):
+        chat = getattr(msg, 'chat', None)
+        return getattr(chat, 'type', None) == 'private' and chat.id == actor
+
+    @staticmethod
+    def _cancelacion_vigente(msg, estado, nonce):
+        if nonce and nonce == estado.get('selector_nonce'):
+            return True
+        busqueda = estado.get('busqueda')
+        return bool(busqueda and nonce and nonce == busqueda.nonce_del_prompt
+                    and getattr(msg, 'message_id', None) == estado.get('prompt'))
+
+    def marcar_cancelacion(self, msg, actor, nonce=None):
+        if not self.es_chat_privado(msg, actor):
+            return
+        estado = self.sesiones.get(self.clave(actor, msg))
+        if not estado or estado.get('campo') != 'buscar' or estado['hasta'] < monotonic():
+            return
+        if nonce is not None:
+            if not self._cancelacion_vigente(msg, estado, nonce):
+                return
+        elif self.entrada_pendiente(msg) is not estado or selection_command(msg.text) != 'cancelar':
+            return
+        else:
+            busqueda = estado.get('busqueda')
+            anterior = busqueda.mensaje if busqueda is not None else estado.get('prompt')
+            if anterior is not None and msg.message_id <= anterior:
+                return
+        estado['cancelacion_pendiente'] = True
+
+    def cancelar_entrada(self, actor, msg=None):
+        if s := self.sesiones.get(self.clave(actor, msg)):
+            for key in ('campo', 'prompt', 'selector_nonce', 'selector_started', 'oferta',
+                        'busqueda', 'nonce_del_prompt', 'cancelacion_pendiente'):
                 s.pop(key, None)
 
     async def _iniciar_cliente(self, msg, actor, state, cid):
-        self.cancelar_entrada(actor)
+        self.cancelar_entrada(actor, msg)
         r = await self.operar(actor, 'iniciar', mes=state['mes'], cliente=cid)
         await self.resultado(msg, actor, r['id'], 0)
 
@@ -176,33 +225,42 @@ class VepMesFlow:
         if term == 'cancelar':
             await self.menu(msg, state, actor)
             return
+        if state.get('cancelacion_pendiente'):
+            return
         if not term or term == 'listo':
             await msg.reply_text(CONTRIBUTOR_PROMPT)
             return
         nonce = secrets.token_hex(5)
-        state.update(selector_nonce=nonce, oferta=ContributorOffer.from_rows([]))
+        busqueda = Busqueda(getattr(msg, 'message_id', None), state.pop('nonce_del_prompt', None))
+        state.update(selector_nonce=nonce, oferta=ContributorOffer.from_rows([]), busqueda=busqueda)
+        error = None
         try:
-            query = validate_search_term(msg.text)[:100]
-            rows = await self._clientes(actor, query)
-        except InvalidCuit:
-            await msg.reply_text('El CUIT no es válido. Revisalo y escribilo de nuevo.',
-                                 reply_markup=botones([('✕  Cancelar', f'cancel:{nonce}')]))
-            return
-        except (RuntimeError, TimeoutExpired, ValueError):
-            await msg.reply_text('No se pudo leer la cartera. Probá nuevamente.',
-                                 reply_markup=botones([('✕  Cancelar', f'cancel:{nonce}')]))
-            return
-        if self.sesiones.get(actor) is not state or state.get('selector_nonce') != nonce:
-            return
-        if state['hasta'] < monotonic():
-            return
-        offer = ContributorOffer.from_rows(rows)
-        state['oferta'] = offer
-        if offer.single is not None:
-            await self._iniciar_cliente(msg, actor, state, int(offer.single['id']))
-        else:
-            await msg.reply_text(offer.message, reply_markup=offer.keyboard(
-                callback_prefix='vm', nonce=nonce, cancel_text='✕  Cancelar'))
+            try:
+                query = validate_search_term(msg.text)[:100]
+                rows = await self._clientes(actor, query)
+            except InvalidCuit:
+                error = 'El CUIT no es válido. Revisalo y escribilo de nuevo.'
+            except (RuntimeError, TimeoutExpired, ValueError):
+                error = 'No se pudo leer la cartera. Probá nuevamente.'
+            if (self.sesiones.get(self.clave(actor, msg)) is not state or state.get('busqueda') is not busqueda
+                    or state.get('cancelacion_pendiente') or state['hasta'] < monotonic()):
+                return
+            # From here on, the prompt's Cancel belongs to a replaced offer.
+            busqueda.nonce_del_prompt = None
+            if error:
+                await msg.reply_text(error, reply_markup=botones([('✕  Cancelar', f'cancel:{nonce}')]))
+                return
+            offer = ContributorOffer.from_rows(rows)
+            state['oferta'] = offer
+            if offer.single is not None:
+                await self._iniciar_cliente(msg, actor, state, int(offer.single['id']))
+            else:
+                await msg.reply_text(offer.message, reply_markup=offer.keyboard(
+                    callback_prefix='vm', nonce=nonce, cancel_text='✕  Cancelar'))
+        finally:
+            # Keep the latch and original button valid until its ordered handler acknowledges it.
+            if state.get('busqueda') is busqueda and not state.get('cancelacion_pendiente'):
+                state.pop('busqueda')
 
     async def _clientes(self, actor, query):
         sql = ("SELECT row_to_json(c)::text FROM console.fn_vep_mes_buscar_telegram("
@@ -211,8 +269,8 @@ class VepMesFlow:
 
     def entrada_pendiente(self, msg):
         actor = msg.from_user.id if msg.from_user else None
-        state = self.sesiones.get(actor)
-        if not state or not state.get('campo') or msg.chat.type != 'private' or msg.chat.id != actor:
+        state = self.sesiones.get(self.clave(actor, msg))
+        if not state or not state.get('campo') or not self.es_chat_privado(msg, actor):
             return None
         if msg.reply_to_message is not None:
             return state if msg.reply_to_message.message_id == state.get('prompt') else None
@@ -234,7 +292,7 @@ class VepMesFlow:
                                      reply_markup=botones([('Volver', 'start')]))
             return True
         value = (msg.text or '').strip()
-        self.cancelar_entrada(actor)
+        self.cancelar_entrada(actor, msg)
         if re.fullmatch(r'\d{1,2}', value) and 1 <= int(value) <= 31 and 'config' in state:
             state['config']['dia'] = int(value)
             await self.config(msg, state)

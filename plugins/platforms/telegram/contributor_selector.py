@@ -331,7 +331,7 @@ async def route_active_selection(adapter, message, update_id=None) -> bool:
     if vep is not None and str(chat) == actor:
         state = vep.entrada_pendiente(message)
         if state and state.get('campo') == 'buscar':
-            sessions.append((state['selector_started'], vep.sesiones, int(actor), vep))
+            sessions.append((state['selector_started'], vep.sesiones, vep.clave(int(actor), message), vep))
     if not sessions:
         return False
     current = max(sessions, key=lambda item: item[0])
