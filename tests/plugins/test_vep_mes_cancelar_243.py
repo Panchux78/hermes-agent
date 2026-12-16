@@ -74,7 +74,7 @@ def botones(enviado, prefijo):
 
 
 class Escenario:
-    def __init__(self, monkeypatch, *, elegibles, concurrencia=32):
+    def __init__(self, monkeypatch, tmp_path, *, elegibles, concurrencia=32):
         self.elegibles = elegibles
         self.buscando = asyncio.Event()
         self.liberar = Event()
@@ -86,8 +86,11 @@ class Escenario:
         config = PlatformConfig(enabled=True, token='910002:offline-test', extra={
             'allow_from': [str(ACTOR), str(ACTOR + 1)], 'max_concurrent_updates': concurrencia,
         })
+        monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+        monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes'))
         monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', f'{ACTOR},{ACTOR + 1}')
         self.adapter = TelegramAdapter(config)
+        self.adapter._update_receipt_dir = tmp_path / 'recibos'
         self.flujo = self.adapter._vep_mes_flow
         self.app = (Application.builder().token(config.token)
                     .application_class(TelegramApplication, {'adapter': self.adapter})
@@ -161,8 +164,10 @@ class Escenario:
         assert not self.errores, self.errores
 
     async def abrir(self, *, actor=ACTOR, tema=None):
+        anteriores = len(self.transporte.mensajes)
         self.poner(boton='vm:buscar', actor=actor, tema=tema)
         await self.drenar()
+        assert len(self.transporte.mensajes) == anteriores + 1, 'El menú no emitió un selector nuevo'
         return self.transporte.mensajes[-1]
 
     @asynccontextmanager
@@ -179,9 +184,9 @@ class Escenario:
 
 
 @pytest.mark.parametrize('forma,elegibles,concurrencia', [('texto', 1, 1), ('boton', 1, 32), ('boton', 2, 32)])
-def test_cancelar_durante_busqueda(monkeypatch, forma, elegibles, concurrencia):
+def test_cancelar_durante_busqueda(monkeypatch, tmp_path, forma, elegibles, concurrencia):
     async def caso():
-        h = Escenario(monkeypatch, elegibles=elegibles, concurrencia=concurrencia)
+        h = Escenario(monkeypatch, tmp_path, elegibles=elegibles, concurrencia=concurrencia)
         async with h.activo():
             prompt = await h.abrir()
             cancelar, = botones(prompt, 'vm:cancel:')
@@ -208,9 +213,9 @@ def test_cancelar_durante_busqueda(monkeypatch, forma, elegibles, concurrencia):
     asyncio.run(caso())
 
 
-def test_dos_elegibles_con_aislamiento_y_oferta_vigente(monkeypatch):
+def test_dos_elegibles_con_aislamiento_y_oferta_vigente(monkeypatch, tmp_path):
     async def caso():
-        h = Escenario(monkeypatch, elegibles=2)
+        h = Escenario(monkeypatch, tmp_path, elegibles=2)
         async with h.activo():
             anterior = await h.abrir()
             prompt = await h.abrir()
