@@ -1,11 +1,13 @@
 """Comportamiento del flujo DDJJ IVA con tickets internos, sin red ni ARCA."""
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from plugins.platforms.telegram import portal_iva_ddjj_carga_flow as telegram
 from plugins.platforms.telegram.portal_iva_ddjj_carga_flow import DdjjCargaFlow, OfertaEscritura
 
 
@@ -15,6 +17,7 @@ def flow():
     value.watchers = {}
     value.captcha_espera = {}
     value.autorizaciones = {}
+    value.revisiones_en_curso = set()
     value._write = Mock(return_value=['00000000-0000-0000-0000-000000000314'])
     value._llamar = Mock()
     return value
@@ -64,7 +67,8 @@ def test_segunda_autorizacion_usa_la_huella_de_la_simulacion():
     autorizacion = {'acepta': True, 'texto_version': '2', 'huella': 'c' * 64}
     value.autorizaciones[(104, 104, 314)] = OfertaEscritura('n', time.monotonic() + 60, autorizacion)
     value._llamar.return_value = {'id_carga': 314, 'estado': 'pendiente'}
-    query = SimpleNamespace(answer=AsyncMock())
+    value._mirar = AsyncMock()
+    query = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace(reply_text=AsyncMock()))
     asyncio.run(value.callback(None, query, 'dc:exec:314:n', 104, None, 104))
     assert value.autorizaciones == {}
     assert "'autorizar',NULL,NULL,NULL,'" + 'c' * 64 + "',314" in value._write.call_args.args[0]
@@ -89,6 +93,101 @@ def test_oferta_vencida_o_de_otro_contexto_no_emite_ticket(clave, vencimiento, n
     value._llamar.assert_not_called()
 
 
-def test_plan_sin_detalle_de_bajas_no_puede_ofrecer_aceptacion():
+@pytest.mark.parametrize('plan', [{}, {'bajas': ['1'], 'bajas_detalle': []}, {'bajas': ['1'], 'bajas_detalle': [
+    {'id': '1', 'clave': [1, 2, 3], 'arca': {'Importe Total': None}, 'papel': {'Importe Total': '100.00'}},
+]}])
+def test_plan_sin_detalle_de_bajas_no_puede_ofrecer_aceptacion(plan):
     with pytest.raises(ValueError, match='detalle de todas las bajas'):
-        DdjjCargaFlow._texto_plan({'bajas': ['1'], 'bajas_detalle': []})
+        DdjjCargaFlow._texto_plan(plan)
+
+
+PREVISION = {'huella': 'c' * 64, 'autorizacion': {'version': '2', 'casilla': 'Texto vigente'},
+             'resultado': {'plan': {'bajas': [], 'bajas_detalle': []}}}
+REVISION = {'estado': 'revision', 'progreso': 'Revisá la simulación.'}
+
+
+def mensaje_prueba():
+    return SimpleNamespace(chat_id=104, edit_text=AsyncMock(), reply_text=AsyncMock())
+
+
+def test_plan_incompleto_indica_como_descartar_sin_ofrecer_escritura():
+    value = flow()
+    mensaje = mensaje_prueba()
+    query = SimpleNamespace(answer=AsyncMock(), message=mensaje)
+    value._botones_revision = Mock(return_value=[])
+    incompleta = {**PREVISION, 'resultado': {'plan': {'bajas': ['BAJA-QA']}}}
+    value._llamar.side_effect = [REVISION, incompleta, {'estado': 'cancelada', 'id_carga': 314}]
+
+    async def recorrido():
+        await asyncio.wait_for(value._mirar(mensaje, 104, 314), 1)
+        texto = mensaje.reply_text.await_args.args[0]
+        assert 'carga 314 queda en revisión' in texto and 'Operaciones' in texto
+        value._botones_revision.assert_called_once_with(314)
+        assert not value.autorizaciones
+        assert [c.args[0] for c in value._llamar.call_args_list] == ['estado', 'autorizar']
+        await value.callback(None, query, 'dc:descartar:314', 104, None, '104')
+        assert "'cancelar',NULL,NULL,NULL,NULL,314" in value._write.call_args.args[0]
+        assert value._llamar.call_args.args[0] == 'descartar'
+        assert 'Simulación descartada' in mensaje.reply_text.await_args.args[0]
+
+    asyncio.run(recorrido())
+
+
+def test_revision_solo_se_vuelve_a_ofrecer_por_un_clic(monkeypatch):
+    monkeypatch.setattr(telegram, '_STATE_TTL_SECONDS', .03)
+    value = flow()
+    mensaje = mensaje_prueba()
+    query = SimpleNamespace(answer=AsyncMock(), message=mensaje)
+    value._llamar.side_effect = [REVISION, PREVISION, PREVISION]
+
+    async def recorrido():
+        await asyncio.wait_for(value._mirar(mensaje, 104, 314), 1)
+        nonce = value.autorizaciones[104, 104, 314].nonce
+        await asyncio.sleep(.08)
+        assert not value.autorizaciones
+        assert value._llamar.call_count == 2
+        assert mensaje.reply_text.await_count == 1
+        await value.callback(None, query, f'dc:exec:314:{nonce}', 104, None, '104')
+        assert 'venció' in query.answer.await_args.args[0]
+        assert value._llamar.call_count == 2
+        await value.callback(None, query, 'dc:ver:314', 104, None, '104')
+        assert value.autorizaciones[104, 104, 314].nonce != nonce
+        assert mensaje.reply_text.await_count == 2
+        assert value._llamar.call_args == call('autorizar', value._write.return_value[0], metodo='GET')
+
+    asyncio.run(recorrido())
+
+
+def test_post_en_curso_no_permite_otra_oferta_ni_otro_post():
+    value = flow()
+    mensaje = mensaje_prueba()
+    query = SimpleNamespace(answer=AsyncMock(), message=mensaje)
+    value._mirar = AsyncMock()
+    value.autorizaciones[104, 104, 314] = OfertaEscritura('n', time.monotonic() + 60, {'huella': 'c' * 64})
+    entro = threading.Event()
+    liberar = threading.Event()
+
+    def autorizar(*args, **kwargs):
+        entro.set()
+        assert liberar.wait(3)
+        return {'id_carga': 314, 'estado': 'pendiente'}
+
+    value._llamar.side_effect = autorizar
+
+    async def recorrido():
+        primero = asyncio.create_task(value.callback(None, query, 'dc:exec:314:n', 104, None, '104'))
+        try:
+            assert await asyncio.to_thread(entro.wait, 2)
+            await value.callback(None, query, 'dc:ver:314', 104, None, '104')
+            assert 'pedido en curso' in query.answer.await_args.args[0]
+            await value.callback(None, query, 'dc:exec:314:n', 104, None, '104')
+            await value.callback(None, query, 'dc:descartar:314', 104, None, '104')
+            assert value._llamar.call_count == 1
+            mensaje.reply_text.assert_not_awaited()
+        finally:
+            liberar.set()
+            await primero
+        assert 'Escritura autorizada' in mensaje.reply_text.await_args.args[0]
+        assert not value.revisiones_en_curso
+
+    asyncio.run(recorrido())

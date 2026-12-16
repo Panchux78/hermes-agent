@@ -48,6 +48,7 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
         super().__init__(*args, **kwargs)
         self.captcha_espera = {}
         self.autorizaciones = {}
+        self.revisiones_en_curso = set()
 
     @staticmethod
     def _url():
@@ -87,12 +88,18 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
         return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'dc:stop:{jid}')]])
 
     @staticmethod
+    def _botones_revision(jid):
+        return [[InlineKeyboardButton('Ver de nuevo', callback_data=f'dc:ver:{jid}')],
+                [InlineKeyboardButton('Descartar simulación', callback_data=f'dc:descartar:{jid}')]]
+
+    @staticmethod
     def _texto_plan(plan):
-        bajas = plan.get('bajas') or []
+        bajas = plan.get('bajas')
         detalle = plan.get('bajas_detalle') or []
-        if (len(detalle) != len(bajas) or {b['id'] for b in detalle} != set(bajas)
-                or any(not b.get('clave') or 'Importe Total' not in b.get('arca', {})
-                       or 'Importe Total' not in b.get('papel', {}) for b in detalle)):
+        if (not isinstance(bajas, list) or not isinstance(detalle, list)
+                or len(detalle) != len(bajas) or {b['id'] for b in detalle} != set(bajas)
+                or any(not b.get('clave') or b.get('arca', {}).get('Importe Total') is None
+                       or b.get('papel', {}).get('Importe Total') is None for b in detalle)):
             raise ValueError('El plan no incluye el detalle de todas las bajas.')
         lineas = [f"Altas {len(plan.get('altas') or [])} · bajas {len(bajas)} · modificaciones {len(plan.get('modificadas') or [])}"]
         for item in detalle:
@@ -174,8 +181,24 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
                 salida = None
             await query.answer('Cancelación pedida.' if salida and salida.get('cancelacion_solicitada') else 'No se pudo confirmar. Revisá Operaciones.')
             return True
-        if len(parts) == 4 and accion == 'exec' and parts[2].isdigit():
-            return await self._autorizar_escritura(query, chat_id, actor, int(parts[2]), parts[3])
+        if ((len(parts) == 4 and accion == 'exec') or (len(parts) == 3 and accion in ('ver', 'descartar'))) and parts[2].isdigit():
+            jid = int(parts[2])
+            revision = (chat_id, actor, jid)
+            if revision in self.revisiones_en_curso:
+                await query.answer('Ya hay un pedido en curso para esta simulación.')
+                return True
+            self.revisiones_en_curso.add(revision)
+            try:
+                if accion == 'exec':
+                    await self._autorizar_escritura(query, revision, parts[3])
+                elif accion == 'descartar':
+                    await self._descartar_simulacion(query, revision)
+                else:
+                    await query.answer('Buscando la simulación vigente…')
+                    await self._ofrecer_escritura(query.message, revision)
+            finally:
+                self.revisiones_en_curso.discard(revision)
+            return True
 
         key = self._key(chat_id, thread_id, user_id)
         state = self.states.get(key)
@@ -243,13 +266,14 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
                                                    reply_markup=self._cancel(jid))
         self.watchers[jid] = asyncio.create_task(self._mirar(mensaje, actor, jid))
 
-    async def _autorizar_escritura(self, query, chat_id, actor, jid, nonce):
-        key = (chat_id, actor, jid)
+    async def _autorizar_escritura(self, query, key, nonce):
+        _, actor, jid = key
         oferta = self.autorizaciones.get(key)
         if oferta is None or oferta.nonce != nonce or time.monotonic() >= oferta.vence:
-            await query.answer('La oferta de escritura venció o ya fue utilizada. Revisá la simulación vigente.')
-            return True
+            await query.answer('La oferta venció o ya se usó. Tocá «Ver de nuevo» para revisar la simulación vigente.')
+            return
         self.autorizaciones.pop(key)
+        await query.answer('Registrando tu autorización…')
         try:
             ticket = await asyncio.to_thread(self._ticket, actor, 'autorizar',
                                              revision=oferta.autorizacion['huella'], jid=jid)
@@ -257,11 +281,28 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
         except Exception:
             salida = None
         if isinstance(salida, dict) and salida.get('id_carga') == jid:
-            await query.answer('Escritura autorizada. La carga continúa en borrador, sin presentar.')
+            mensaje = await query.message.reply_text(
+                f'{self.title} · carga {jid}\nEscritura autorizada. La carga continúa en borrador, sin presentar.',
+                reply_markup=self._cancel(jid))
+            self.watchers[jid] = asyncio.create_task(self._mirar(mensaje, actor, jid))
         else:
             detalle = salida.get('detalle') if isinstance(salida, dict) else None
-            await query.answer(detalle or 'No se pudo autorizar. Revisá la simulación vigente.', show_alert=True)
-        return True
+            await query.message.reply_text(detalle or 'No pude confirmar el resultado de la autorización. Revisá la carga en Operaciones.')
+
+    async def _descartar_simulacion(self, query, key):
+        _, actor, jid = key
+        await query.answer('Solicitando descartar la simulación…')
+        try:
+            ticket = await asyncio.to_thread(self._ticket, actor, 'cancelar', jid=jid)
+            salida = await asyncio.to_thread(self._llamar, 'descartar', ticket)
+        except Exception:
+            salida = None
+        if isinstance(salida, dict) and salida.get('estado') == 'cancelada' and salida.get('id_carga') == jid:
+            self.autorizaciones.pop(key, None)
+            await query.message.reply_text(f'{self.title} · carga {jid}\nSimulación descartada. Podés iniciar otra desde el menú.')
+            return
+        detalle = salida.get('detalle') if isinstance(salida, dict) else None
+        await query.message.reply_text(detalle or 'No pude confirmar el descarte. Revisá la carga en Operaciones.')
 
     async def _mirar(self, mensaje, actor, jid):
         ultima_vista = None
@@ -280,47 +321,63 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
                     await mensaje.edit_text(texto, reply_markup=self._cancel(jid) if puede_cancelar else None)
                     ultima_vista = (texto, puede_cancelar)
                 if salida['estado'] == 'revision':
-                    oferta = self.autorizaciones.get(key)
-                    if oferta is None or time.monotonic() >= oferta.vence:
-                        if not await self._ofrecer_escritura(mensaje, actor, jid, key):
-                            return
-                else:
-                    self.autorizaciones.pop(key, None)
+                    if key not in self.revisiones_en_curso:
+                        self.revisiones_en_curso.add(key)
+                        try:
+                            await self._ofrecer_escritura(mensaje, key)
+                        finally:
+                            self.revisiones_en_curso.discard(key)
+                    return
                 if salida.get('captcha_imagen'):
                     self.captcha_espera[(mensaje.chat_id, actor)] = jid
                     await mensaje.reply_text('ARCA pide un CAPTCHA. Respondé a este mensaje con el texto de la imagen que aparece en ARCA › Preparar › DDJJ IVA.')
-                if salida['estado'] not in ('pendiente', 'consultando', 'revision'):
+                if salida['estado'] not in ('pendiente', 'consultando'):
                     return
                 await asyncio.sleep(3)
         except Exception as exc:
             log.warning('Seguimiento de DDJJ IVA no disponible: %s', type(exc).__name__)
         finally:
-            self.autorizaciones.pop(key, None)
-            self.watchers.pop(jid, None)
+            if self.watchers.get(jid) is asyncio.current_task():
+                self.watchers.pop(jid)
 
-    async def _ofrecer_escritura(self, mensaje, actor, jid, key):
-        ticket = await asyncio.to_thread(self._ticket, actor, 'autorizar', jid=jid)
-        previo = await asyncio.to_thread(self._llamar, 'autorizar', ticket, metodo='GET')
+    async def _ofrecer_escritura(self, mensaje, key):
+        _, actor, jid = key
+        self.autorizaciones.pop(key, None)
+        botones = self._botones_revision(jid)
+        try:
+            ticket = await asyncio.to_thread(self._ticket, actor, 'autorizar', jid=jid)
+            previo = await asyncio.to_thread(self._llamar, 'autorizar', ticket, metodo='GET')
+        except Exception:
+            previo = None
         autorizacion = self._aceptacion(previo)
         if autorizacion is None:
             detalle = previo.get('detalle') if isinstance(previo, dict) else None
-            await mensaje.reply_text(detalle or 'No pude obtener la autorización vigente. Revisá el plan en Operaciones.')
-            return False
+            texto = detalle or 'No pude obtener el plan vigente. Revisá la carga en Operaciones.'
+            puede_revisar = not isinstance(previo, dict) or previo.get('status') not in (403, 404)
+            await mensaje.reply_text(f'Carga {jid}. {texto}', reply_markup=InlineKeyboardMarkup(botones) if puede_revisar else None)
+            return
         plan = (previo.get('resultado') or {}).get('plan')
         try:
             if not isinstance(plan, dict):
                 raise ValueError('La previsión no incluye el plan de escritura.')
             texto = self._texto_plan(plan)
-        except (KeyError, TypeError, ValueError):
-            await mensaje.reply_text('La previsión está incompleta. Revisá el plan en Operaciones.')
-            return False
+        except (AttributeError, KeyError, TypeError, ValueError):
+            await mensaje.reply_text(
+                f'La carga {jid} queda en revisión porque el plan de bajas está incompleto. '
+                'Revisala en Operaciones o descartá la simulación para iniciar otra.',
+                reply_markup=InlineKeyboardMarkup(botones))
+            return
         oferta = OfertaEscritura(secrets.token_hex(5), time.monotonic() + _STATE_TTL_SECONDS, autorizacion)
         self.autorizaciones[key] = oferta
+        asyncio.get_running_loop().call_later(_STATE_TTL_SECONDS, self._vencer_oferta, key, oferta)
+        botones.insert(0, [InlineKeyboardButton(menu_label('✅', 'Autorizar escritura'), callback_data=f'dc:exec:{jid}:{oferta.nonce}')])
         await self._mostrar(mensaje.reply_text,
             f'Simulación terminada · carga {jid}. Revisá el plan antes de autorizar la escritura.\n{texto}\n\n'
-            + previo['autorizacion']['casilla'],
-            [[InlineKeyboardButton(menu_label('✅', 'Autorizar escritura'), callback_data=f'dc:exec:{jid}:{oferta.nonce}')]])
-        return True
+            + previo['autorizacion']['casilla'], botones)
+
+    def _vencer_oferta(self, key, oferta):
+        if self.autorizaciones.get(key) is oferta:
+            self.autorizaciones.pop(key)
 
     async def text(self, adapter, msg):
         if str(msg.chat_id) != str(msg.from_user.id):
