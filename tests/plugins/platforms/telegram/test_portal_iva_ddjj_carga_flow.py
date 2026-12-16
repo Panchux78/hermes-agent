@@ -1,14 +1,90 @@
 """Comportamiento del flujo DDJJ IVA con tickets internos, sin red ni ARCA."""
 import asyncio
+from io import BytesIO
+import json
 import threading
 import time
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from plugins.platforms.telegram import padron_act_dom_flow as ingreso
 from plugins.platforms.telegram import portal_iva_ddjj_carga_flow as telegram
 from plugins.platforms.telegram.portal_iva_ddjj_carga_flow import DdjjCargaFlow, OfertaEscritura
+
+
+TICKET = '00000000-0000-0000-0000-000000000314'
+
+
+@pytest.mark.parametrize('base', ['http://127.0.0.1:8000', 'http://[::1]:8000/'])
+@pytest.mark.parametrize('metodo,payload', [('GET', None), ('POST', {'autorizacion': {'acepta': True}})])
+def test_http_ddjj_conserva_metodo_cuerpo_y_ticket(monkeypatch, base, metodo, payload):
+    abrir = Mock(return_value=BytesIO(b'{"estado":"revision"}'))
+    construir = Mock(return_value=SimpleNamespace(open=abrir))
+    monkeypatch.setattr(ingreso, 'build_opener', construir)
+    monkeypatch.setattr(ingreso.PadronActDomFlow, 'console_api_url', base)
+
+    assert DdjjCargaFlow()._llamar('autorizar', TICKET, payload, metodo=metodo) == {'estado': 'revision'}
+    request, = abrir.call_args.args
+    assert request.full_url == base.rstrip('/') + '/api/internal/iva-ddjj/autorizar'
+    assert request.get_method() == metodo
+    assert (json.loads(request.data) if request.data is not None else None) == payload
+    assert request.unredirected_hdrs == {'X-iva-ddjj-ticket': TICKET}
+    assert abrir.call_args.kwargs == {'timeout': 120}
+    proxy, redireccion = construir.call_args.args
+    assert proxy.proxies == {}
+    assert redireccion.redirect_request(request, None, 302, '', {}, 'http://127.0.0.1:8000/otra') is None
+
+
+@pytest.mark.parametrize('base', ['https://127.0.0.1:8000', 'http://localhost:8000',
+                                  'http://127.0.0.1', 'http://127.0.0.1:8000/api',
+                                  'http://usuario@127.0.0.1:8000'])
+def test_http_ddjj_rechaza_bases_no_admitidas_antes_de_abrir(monkeypatch, base):
+    construir = Mock(side_effect=AssertionError('No se debe abrir un cliente HTTP'))
+    monkeypatch.setattr(ingreso, 'build_opener', construir)
+    monkeypatch.setattr(ingreso.PadronActDomFlow, 'console_api_url', base)
+    with pytest.raises(ValueError, match='loopback'):
+        DdjjCargaFlow()._llamar('estado', TICKET)
+    construir.assert_not_called()
+
+
+@pytest.mark.parametrize('accion,metodo', [('desconocida', 'POST'), ('captcha', 'GET'), ('autorizar', 'PUT')])
+def test_http_ddjj_rechaza_ruta_o_metodo_no_admitidos(monkeypatch, accion, metodo):
+    construir = Mock(side_effect=AssertionError('No se debe abrir un cliente HTTP'))
+    monkeypatch.setattr(ingreso, 'build_opener', construir)
+    with pytest.raises(ValueError, match='operacion_iva_ddjj_no_admitida'):
+        DdjjCargaFlow()._llamar(accion, TICKET, metodo=metodo)
+    construir.assert_not_called()
+
+
+@pytest.mark.parametrize('status,detalle,esperado', [
+    (302, 'Redirección', None),
+    (409, 'Cambió la validación.', 'Cambió la validación.'),
+    (403, f'Ticket {TICKET}', None),
+])
+def test_http_ddjj_devuelve_estado_sin_exponer_ticket(monkeypatch, status, detalle, esperado):
+    error = HTTPError('http://127.0.0.1:8000/api/internal/iva-ddjj/autorizar', status, '', {},
+                      BytesIO(json.dumps({'detail': detalle}).encode()))
+    abrir = Mock(side_effect=error)
+    monkeypatch.setattr(ingreso, 'build_opener', Mock(return_value=SimpleNamespace(open=abrir)))
+    assert DdjjCargaFlow()._llamar('autorizar', TICKET, metodo='GET') == {
+        'estado': 'error', 'detalle': esperado, 'status': status,
+    }
+    abrir.assert_called_once()
+
+
+def test_http_padron_externo_conserva_su_ingreso_y_cabeceras(monkeypatch):
+    abrir = Mock(return_value=BytesIO(b'{"id_consulta":71}'))
+    monkeypatch.setattr(ingreso, 'build_opener', Mock(return_value=SimpleNamespace(open=abrir)))
+    assert ingreso.PadronActDomFlow()._enviar_externo(TICKET, 'lista sintética.xlsx', b'PK') == {'id_consulta': 71}
+    request, = abrir.call_args.args
+    assert request.full_url == 'http://127.0.0.1:8000/api/internal/padron-act-dom/externo'
+    assert request.get_method() == 'POST' and request.data == b'PK'
+    assert request.unredirected_hdrs == {'X-padron-ticket': TICKET}
+    assert request.headers == {'X-archivo-nombre': 'lista%20sint%C3%A9tica.xlsx',
+                               'Content-type': 'application/octet-stream'}
 
 
 def flow():

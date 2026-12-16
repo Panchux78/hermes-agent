@@ -8,9 +8,6 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
-from urllib.error import HTTPError
-from urllib.parse import urlparse
-from urllib.request import ProxyHandler, Request, build_opener
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -18,7 +15,7 @@ from gateway.platforms.base import BasePlatformAdapter, utf16_len
 from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, _STATE_TTL_SECONDS
 from plugins.platforms.telegram.fiscal_scope import FiscalScope
 from plugins.platforms.telegram.menu_buttons import menu_label
-from plugins.platforms.telegram.padron_act_dom_flow import PadronActDomFlow
+from plugins.platforms.telegram.padron_act_dom_flow import PadronActDomFlow, _enviar_externo
 
 
 log = logging.getLogger(__name__)
@@ -50,14 +47,6 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
         self.autorizaciones = {}
         self.revisiones_en_curso = set()
 
-    @staticmethod
-    def _url():
-        parsed = urlparse(PadronActDomFlow.console_api_url)
-        if (parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', '::1') or parsed.port is None
-                or parsed.path not in ('', '/') or parsed.query or parsed.fragment or parsed.username or parsed.password):
-            raise ValueError('iva_ddjj_console_api_url_debe_ser_loopback')
-        return PadronActDomFlow.console_api_url
-
     def _ticket(self, actor, accion, cid=None, periodo=None, dev=None, revision=None, jid=None):
         def entero(valor):
             return 'NULL' if valor is None else str(int(valor))
@@ -71,17 +60,7 @@ class DdjjCargaFlow(ComarbDeduccionesFlow):
 
     def _llamar(self, accion, ticket, payload=None, *, metodo='POST'):
         data = None if payload is None else json.dumps(payload).encode()
-        request = Request(self._url() + f'/api/internal/iva-ddjj/{accion}', data=data, method=metodo,
-                          headers={'X-Iva-Ddjj-Ticket': ticket, 'Content-Type': 'application/json'})
-        try:
-            with build_opener(ProxyHandler({})).open(request, timeout=120) as response:
-                return json.loads(response.read(4_000_000))
-        except HTTPError as exc:
-            try:
-                detail = json.loads(exc.read(4096)).get('detail')
-            except Exception:
-                detail = None
-            return {'estado': 'error', 'detalle': detail if isinstance(detail, str) else None, 'status': exc.code}
+        return _enviar_externo(PadronActDomFlow.console_api_url, ticket, data, accion_ddjj=accion, metodo=metodo)
 
     @staticmethod
     def _cancel(jid):

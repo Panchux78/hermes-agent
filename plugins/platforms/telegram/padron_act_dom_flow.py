@@ -4,8 +4,8 @@ import json
 import logging
 import time
 import uuid
-from urllib.parse import quote
-from urllib.request import ProxyHandler,Request,build_opener
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.error import HTTPError
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
 from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow,DeduccionesScope,State
@@ -16,6 +16,56 @@ from plugins.platforms.telegram.menu_buttons import menu_label
 log=logging.getLogger(__name__)
 
 XLS_VIEJO='Ese archivo es .xls. Guardalo como .xlsx y volvé a mandarlo respondiendo al mensaje del Borrador.'
+
+_ACCIONES_DDJJ = frozenset({'candidatos', 'preflight', 'cargar', 'captcha', 'cancelar', 'descartar', 'estado', 'autorizar'})
+
+
+class _SinRedireccion(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _enviar_externo(base, ticket, data, *, nombre=None, accion_ddjj=None, metodo='POST'):
+    """Ingreso HTTP interno ya compartido por Telegram y la Consola, con rutas cerradas."""
+    parsed = urlsplit(base)
+    if (parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', '::1') or not parsed.port
+            or parsed.path not in ('', '/') or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None):
+        raise ValueError('console_api_url_debe_ser_loopback')
+    host = '[::1]' if parsed.hostname == '::1' else '127.0.0.1'
+    ticket = str(uuid.UUID(ticket))
+    if accion_ddjj is None:
+        if metodo != 'POST':
+            raise ValueError('metodo_console_api_no_admitido')
+        ruta = '/api/internal/padron-act-dom/externo'
+        cabecera_ticket = 'X-Padron-Ticket'
+        headers = {'X-Archivo-Nombre': quote(nombre), 'Content-Type': 'application/octet-stream'}
+        limite = 2_000_000
+    else:
+        if accion_ddjj not in _ACCIONES_DDJJ or (metodo != 'POST' and (metodo, accion_ddjj) != ('GET', 'autorizar')):
+            raise ValueError('operacion_iva_ddjj_no_admitida')
+        ruta = f'/api/internal/iva-ddjj/{accion_ddjj}'
+        cabecera_ticket = 'X-Iva-Ddjj-Ticket'
+        headers = {'Content-Type': 'application/json'}
+        limite = 4_000_000
+    request = Request(f'http://{host}:{parsed.port}{ruta}', data=data, method=metodo, headers=headers)
+    request.add_unredirected_header(cabecera_ticket, ticket)
+    try:
+        with build_opener(ProxyHandler({}), _SinRedireccion()).open(request, timeout=120) as response:
+            return json.loads(response.read(limite))
+    except HTTPError as exc:
+        detalle = None
+        with exc:
+            if exc.code >= 400:
+                try:
+                    cuerpo = json.loads(exc.read(4096))
+                    if isinstance(cuerpo, dict):
+                        detalle = cuerpo.get('detail')
+                except (OSError, ValueError):
+                    pass
+        if not isinstance(detalle, str) or ticket in detalle.casefold():
+            detalle = None
+        return {'estado': 'error', 'detalle': detalle, 'status': exc.code}
 
 
 def resumen_padron(row):
@@ -167,19 +217,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'pa:cancel:{state.nonce}')]]))
 
     def _enviar_externo(self,ticket,nombre,data):
-        from urllib.parse import urlparse
-        parsed=urlparse(self.console_api_url)
-        if (parsed.scheme!='http' or parsed.hostname not in ('127.0.0.1','::1') or parsed.port is None
-                or parsed.path not in ('','/') or parsed.query or parsed.fragment or parsed.username or parsed.password):
-            raise ValueError('padron_externo_console_api_url_debe_ser_loopback')
-        request=Request(self.console_api_url+'/api/internal/padron-act-dom/externo',data=data,method='POST',
-            headers={'X-Padron-Ticket':str(uuid.UUID(ticket)),'X-Archivo-Nombre':quote(nombre),'Content-Type':'application/octet-stream'})
-        try:
-            with build_opener(ProxyHandler({})).open(request,timeout=120) as response:return json.loads(response.read(2_000_000))
-        except HTTPError as exc:
-            try:detail=json.loads(exc.read(4096)).get('detail')
-            except Exception:detail=None
-            return {'estado':'error','detalle':detail if isinstance(detail,str) else None,'status':exc.code}
+        return _enviar_externo(self.console_api_url, ticket, data, nombre=nombre)
 
     async def _documento_externo(self,adapter,msg,state,key,actor):
         doc=msg.document
