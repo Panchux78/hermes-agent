@@ -191,23 +191,26 @@ class VepMesFlow:
         return bool(busqueda and nonce and nonce == busqueda.nonce_del_prompt
                     and getattr(msg, 'message_id', None) == estado.get('prompt'))
 
-    def marcar_cancelacion(self, msg, actor, nonce=None):
+    def marcar_cancelacion(self, msg, actor, nonce=None) -> bool:
+        """Devuelve si esta entrada válida reitera una cancelación ya pendiente."""
         if not self.es_chat_privado(msg, actor):
-            return
+            return False
         estado = self.sesiones.get(self.clave(actor, msg))
         if not estado or estado.get('campo') != 'buscar' or estado['hasta'] < monotonic():
-            return
+            return False
         if nonce is not None:
             if not self._cancelacion_vigente(msg, estado, nonce):
-                return
+                return False
         elif self.entrada_pendiente(msg) is not estado or selection_command(msg.text) != 'cancelar':
-            return
+            return False
         else:
             busqueda = estado.get('busqueda')
             anterior = busqueda.mensaje if busqueda is not None else estado.get('prompt')
             if anterior is not None and msg.message_id <= anterior:
-                return
+                return False
+        reiterada = 'busqueda' in estado and estado.get('cancelacion_pendiente', False)
         estado['cancelacion_pendiente'] = True
+        return reiterada
 
     def cancelar_entrada(self, actor, msg=None):
         if s := self.sesiones.get(self.clave(actor, msg)):

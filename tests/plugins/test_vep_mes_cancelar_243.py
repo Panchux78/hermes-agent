@@ -18,6 +18,7 @@ from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
 
 ACTOR = 910001
 BOT = {'id': 910002, 'is_bot': True, 'first_name': 'Bot sintético', 'username': 'offline_qa_bot'}
+OTRO_ACTOR = 910003
 VENCIDO = 'Esta selección ya no está vigente. Volvé a buscar.'
 
 
@@ -80,15 +81,16 @@ class Escenario:
         self.liberar = Event()
         self.loop = asyncio.get_running_loop()
         self.orden = []
+        self.textos_generales = []
         self.errores = []
         self.transporte = Transporte()
         self.numero = 1000
         config = PlatformConfig(enabled=True, token='910002:offline-test', extra={
-            'allow_from': [str(ACTOR), str(ACTOR + 1)], 'max_concurrent_updates': concurrencia,
+            'allow_from': [str(ACTOR), str(OTRO_ACTOR)], 'max_concurrent_updates': concurrencia,
         })
         monkeypatch.setenv('HOME', str(tmp_path / 'home'))
         monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes'))
-        monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', f'{ACTOR},{ACTOR + 1}')
+        monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', f'{ACTOR},{OTRO_ACTOR}')
         self.adapter = TelegramAdapter(config)
         self.adapter._update_receipt_dir = tmp_path / 'recibos'
         self.flujo = self.adapter._vep_mes_flow
@@ -145,7 +147,8 @@ class Escenario:
     async def resultado(self, msg, actor, jid, pagina):
         assert (actor, jid, pagina) == (ACTOR, 1, 0)
 
-    def despacho_general(self, _evento):
+    def despacho_general(self, evento):
+        self.textos_generales.append((evento.source.chat_id, evento.text))
         self.orden.append('despacho_general')
 
     def poner(self, *, texto=None, boton=None, origen=None, actor=ACTOR, tema=None):
@@ -213,6 +216,38 @@ def test_cancelar_durante_busqueda(monkeypatch, tmp_path, forma, elegibles, conc
     asyncio.run(caso())
 
 
+@pytest.mark.parametrize('primero,reabrir', [('texto', False), ('boton', False), ('texto', True)])
+def test_segundo_texto_cancelar_ya_admitido(monkeypatch, tmp_path, primero, reabrir):
+    async def caso():
+        h = Escenario(monkeypatch, tmp_path, elegibles=1)
+        async with h.activo():
+            prompt = await h.abrir()
+            cancelar, = botones(prompt, 'vm:cancel:')
+            h.poner(texto='Sintético')
+            await asyncio.wait_for(h.buscando.wait(), 5)
+            if primero == 'boton':
+                h.poner(boton=cancelar, origen=prompt)
+            else:
+                h.poner(texto='Cancelar')
+            if reabrir:
+                h.poner(boton='vm:buscar')
+            h.poner(texto='Cancelar')
+            h.poner(texto='Cancelar', actor=OTRO_ACTOR)
+            assert h.flujo.sesiones[ACTOR]['cancelacion_pendiente']
+            h.liberar.set()
+            await h.drenar()
+
+            assert 'inicio' not in h.orden
+            assert h.textos_generales == [(str(OTRO_ACTOR), 'Cancelar')]
+            assert h.orden.count('menu') == 1
+            estado = h.flujo.sesiones[ACTOR]
+            assert (estado.get('campo') == 'buscar') is reabrir
+            if reabrir:
+                assert botones(h.transporte.mensajes[-1], 'vm:cancel:') != [cancelar]
+
+    asyncio.run(caso())
+
+
 def test_dos_elegibles_con_aislamiento_y_oferta_vigente(monkeypatch, tmp_path):
     async def caso():
         h = Escenario(monkeypatch, tmp_path, elegibles=2)
@@ -222,10 +257,10 @@ def test_dos_elegibles_con_aislamiento_y_oferta_vigente(monkeypatch, tmp_path):
             cancelar, = botones(prompt, 'vm:cancel:')
             viejo, = botones(anterior, 'vm:cancel:')
             otro_tema = await h.abrir(tema=35)
-            otro_actor = await h.abrir(actor=ACTOR + 1)
+            otro_actor = await h.abrir(actor=OTRO_ACTOR)
             h.poner(texto='Sintético')
             await asyncio.wait_for(h.buscando.wait(), 5)
-            h.poner(boton=cancelar, actor=ACTOR + 1, origen=otro_actor)
+            h.poner(boton=cancelar, actor=OTRO_ACTOR, origen=otro_actor)
             h.poner(boton=cancelar, origen=otro_tema)
             h.poner(texto='Cancelar', tema=35)
             vencido = h.poner(boton=viejo, origen=anterior)

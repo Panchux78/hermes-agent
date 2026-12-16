@@ -332,7 +332,8 @@ from plugins.platforms.telegram.telegram_split import _strip_mdv2, quotable_text
 
 # MarkdownV2 has no table syntax, so pipe tables become bullet groups via convert_table_to_bullets().
 from gateway.platforms.helpers import (
-    TABLE_SEPARATOR_RE as _TABLE_SEPARATOR_RE, caption_is_command, compile_mention_patterns, hand_off_split, hash_for_log,
+    TABLE_SEPARATOR_RE as _TABLE_SEPARATOR_RE, bounded_put, caption_is_command, compile_mention_patterns,
+    hand_off_split, hash_for_log,
     prompt_id_counter, tag_safe_display_name)
 
 # Internal safety bounds (not user knobs): no reconnect/teardown path may hang on a dead CLOSE-WAIT
@@ -504,6 +505,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         from plugins.platforms.telegram.portal_iva_flow import PortalIvaFlow
         from plugins.platforms.telegram.vep_mes_flow import VepMesFlow
         self._vep_mes_flow = VepMesFlow()
+        self._vep_repeated_cancel_texts: dict[str, Update] = {}
         from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
         from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
         from plugins.platforms.telegram.panel_captcha_bridge import PanelCaptchaBridge
@@ -4884,7 +4886,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return
         elif not self._is_user_authorized_from_message(message):
             return
-        flow.marcar_cancelacion(message, actor.id, nonce)
+        reiterada = flow.marcar_cancelacion(message, actor.id, nonce)
+        if reiterada and query is None:
+            # Keep this queued update independent of navigation or a replacement selector.
+            bounded_put(self._vep_repeated_cancel_texts, str(id(update)), update, 4096)
 
     async def _record_bot_rejection(self, query, *, operation: str, code: str, text: str) -> None:
         """Best effort: sólo actores internos vinculados pueden entrar al historial del estudio."""
@@ -6894,6 +6899,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 from plugins.platforms.telegram.consultas_arca_cola import respuesta_captcha
                 if await respuesta_captcha(iva_flow, msg):
                     return
+            repetidas = getattr(self, '_vep_repeated_cancel_texts', None)
+            if repetidas and repetidas.pop(str(id(update)), None) is update:
+                self._accept_update()
+                return
             vep_mes = getattr(self, "_vep_mes_flow", None)
             if vep_mes is not None and await vep_mes.text(msg, solo_preferencia=True):
                 return
