@@ -24,6 +24,7 @@ from plugins.platforms.telegram.cruce_iva_meses_flow import CruceIvaMesesFlow
 from plugins.platforms.telegram.fiscal_query_flow import FiscalQueryFlow
 from plugins.platforms.telegram.menu_buttons import MENU_DIRECTO, MENU_PAGINAS
 from plugins.platforms.telegram.padron_act_dom_flow import PadronActDomFlow
+from plugins.platforms.telegram.portal_iva_ddjj_carga_flow import DdjjCargaFlow
 from plugins.platforms.telegram.portal_iva_flow import PortalIvaFlow
 from plugins.platforms.telegram.preparar_lote_flow import PrepararLoteFlow
 from plugins.platforms.telegram.provinciales_iibb import PROVINCIAS, ProvincialDeduccionesFlow
@@ -78,6 +79,7 @@ ENTRIES = (
     Entry('ddjj-iva', ARCA, 'pi:ddjj', 'portal_iva', 'pi'),
     Entry('f931', ARCA, 'pi:f931', 'portal_iva', 'pi', 'varios'),
     Entry('preparar-portal-iva', 'arca_preparar', 'pp:lote', 'pp', 'pp', 'casillas'),
+    Entry('cargar-ddjj-iva', 'arca_preparar', 'dc:uno', 'ddjj_carga', 'dc'),
     Entry('borrador-iva-iibb', 'arca_preparar', 'pa:uno', 'padron_act_dom', 'pa'),
     Entry('agip-ddjj', 'agip', 'ad:start', 'agip_ddjj', 'ad'),
     Entry('agip-retenciones', 'agip', 'ar:lote', 'agip_deducciones', 'ar', 'casillas'),
@@ -95,7 +97,7 @@ CASES = ('una', 'varias', 'ninguna', 'repetido', 'no-elegible')
 # These functions' identity queries omit people outside the actor's scope.
 # Operation-specific conditions (files, period, access to download) come later.
 IDENTITY_ONLY = {'vencimientos', 'constancias', 'cruce-iva', 'cruce-varios-meses',
-                 'conciliacion-mayor', 'apoc-uno', 'apoc-varios', 'borrador-iva-iibb',
+                 'conciliacion-mayor', 'apoc-uno', 'apoc-varios', 'borrador-iva-iibb', 'cargar-ddjj-iva',
                  'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades', 'vep'}
 FIRST = dict(id=71, nombre='Luisa Duragoma Accesorios Norte', cuit='20000000001', slug='accesorios',
              study_id=1, access_id=25, holder_cuit='20000000001', representative_id=71, relation_id=5)
@@ -153,6 +155,7 @@ class Harness:
         for key, factory in {
             'apocrifos': ApocrifosFlow,
             'padron_act_dom': PadronActDomFlow,
+            'ddjj_carga': DdjjCargaFlow,
             'sifere_actividades': SifereActividadesFlow,
             'comarb_presentadas': ComarbPresentadasFlow,
             'agip_deducciones': AgipDeduccionesFlow,

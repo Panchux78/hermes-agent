@@ -3,24 +3,46 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+import secrets
 import time
+from dataclasses import dataclass
 from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import ProxyHandler, Request, build_opener
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from gateway.platforms.base import BasePlatformAdapter, utf16_len
+from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow, _STATE_TTL_SECONDS
 from plugins.platforms.telegram.fiscal_scope import FiscalScope
 from plugins.platforms.telegram.menu_buttons import menu_label
 from plugins.platforms.telegram.padron_act_dom_flow import PadronActDomFlow
 
 
-class DdjjCargaFlow(PadronActDomFlow):
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class OfertaEscritura:
+    nonce: str
+    vence: float
+    autorizacion: dict
+
+
+class DdjjCargaFlow(ComarbDeduccionesFlow):
     callback_prefix = 'dc'
     title = 'DDJJ IVA'
     organismo = 'ARCA'
     back_page = 'om:arca_preparar'
+    rechazos = {
+        'sin_permiso': 'Tu usuario no tiene permiso para operar DDJJ de IVA.',
+        'sin_acceso': 'No encontré un contribuyente que puedas consultar. Probá con nombre, CUIT o slug.',
+    }
+
+    def cancel_pending(self, chat_id, thread_id, user_id):
+        self.states.pop(self._key(chat_id, thread_id, user_id), None)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -46,9 +68,8 @@ class DdjjCargaFlow(PadronActDomFlow):
             raise RuntimeError('DDJJ_TICKET_NO_DISPONIBLE')
         return rows[0]
 
-    def _llamar(self, accion, ticket, payload=None):
-        metodo = 'GET' if payload == 'GET' else 'POST'
-        data = None if payload is None or metodo == 'GET' else json.dumps(payload).encode()
+    def _llamar(self, accion, ticket, payload=None, *, metodo='POST'):
+        data = None if payload is None else json.dumps(payload).encode()
         request = Request(self._url() + f'/api/internal/iva-ddjj/{accion}', data=data, method=metodo,
                           headers={'X-Iva-Ddjj-Ticket': ticket, 'Content-Type': 'application/json'})
         try:
@@ -66,29 +87,60 @@ class DdjjCargaFlow(PadronActDomFlow):
         return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'dc:stop:{jid}')]])
 
     @staticmethod
-    def _texto_plan(salida):
-        plan = (salida.get('resultado') or {}).get('plan') or {}
-        lineas = [f"Altas {len(plan.get('altas') or [])} · bajas {len(plan.get('bajas') or [])} · modificaciones {len(plan.get('modificadas') or [])}"]
-        for item in (plan.get('diferencias') or [])[:10]:
+    def _texto_plan(plan):
+        bajas = plan.get('bajas') or []
+        detalle = plan.get('bajas_detalle') or []
+        if (len(detalle) != len(bajas) or {b['id'] for b in detalle} != set(bajas)
+                or any(not b.get('clave') or 'Importe Total' not in b.get('arca', {})
+                       or 'Importe Total' not in b.get('papel', {}) for b in detalle)):
+            raise ValueError('El plan no incluye el detalle de todas las bajas.')
+        lineas = [f"Altas {len(plan.get('altas') or [])} · bajas {len(bajas)} · modificaciones {len(plan.get('modificadas') or [])}"]
+        for item in detalle:
+            lineas.append(f"Baja {item['id']} · " + ' · '.join(map(str, item['clave'])))
+            arca, papel = item['arca'], item['papel']
+            for campo in dict.fromkeys(('Importe Total', *arca, *papel)):
+                lineas.append(f"{campo}: ARCA {arca.get(campo, 'sin dato')} → papel {papel.get(campo, 'sin dato')}")
+        for item in plan.get('diferencias') or []:
             for campo, valores in (item.get('diferencias') or {}).items():
                 lineas.append(f"{item['id']} · {campo}: ARCA {valores[0]} → papel {valores[1]}")
         if plan.get('fuera_del_papel'):
             lineas.append(f"Fuera del papel: {plan['fuera_del_papel']} conservados, pendientes de decisión; no se borran.")
         return '\n'.join(lineas)
 
+    @staticmethod
+    def _aceptacion(previo):
+        if not isinstance(previo, dict) or not re.fullmatch(r'[a-f0-9]{64}', previo.get('huella') or ''):
+            return None
+        texto = previo.get('autorizacion') or {}
+        if not texto.get('version') or not texto.get('casilla'):
+            return None
+        return {'acepta': True, 'texto_version': texto['version'], 'huella': previo['huella']}
+
+    @staticmethod
+    async def _mostrar(enviar, texto, botones):
+        partes = BasePlatformAdapter.truncate_message(texto, 4096, len_fn=utf16_len)
+        for parte in partes[:-1]:
+            await enviar(parte)
+        await enviar(partes[-1], reply_markup=InlineKeyboardMarkup(botones))
+
     async def _submit_period(self, adapter, msg, state, key, selection):
         actor = FiscalScope._telegram_id(state.user_id)
         cid = int(state.contributor['id'])
         periodo = selection.visible[0]
+        state.stage = 'buscando_devoluciones'
         try:
             ticket = await asyncio.to_thread(self._ticket, actor, 'candidatos', cid, periodo)
             salida = await asyncio.to_thread(self._llamar, 'candidatos', ticket)
         except Exception:
             salida = None
+        if self.states.get(key) is not state:
+            return True
         if not isinstance(salida, dict) or 'items' not in salida:
+            state.stage = 'periodo'
             await msg.reply_text('No se pudieron buscar las devoluciones validadas. No se inició una carga.')
             return True
         if not salida['items']:
+            state.stage = 'periodo'
             await msg.reply_text('No hay una liquidación regenerada y validada con su versión vigente. Revisala en el Borrador IVA e IIBB antes de cargar.')
             return True
         state.periodo = periodo
@@ -104,11 +156,16 @@ class DdjjCargaFlow(PadronActDomFlow):
     async def callback(self, adapter, query, data, chat_id, thread_id, user_id):
         if not data.startswith('dc:'):
             return False
-        key = self._key(chat_id, thread_id, user_id)
-        state = self.states.get(key)
-        actor = FiscalScope._telegram_id(user_id)
+        if str(chat_id) != str(user_id):
+            await query.answer('Esta operación se realiza por privado.')
+            return True
         parts = data.split(':')
-        if len(parts) == 3 and parts[1] == 'stop' and parts[2].isdigit():
+        accion = parts[1]
+        if data == 'dc:uno' or accion in ('select', 'cancel', 'period'):
+            return await super().callback(adapter, query, data, chat_id, thread_id, user_id)
+
+        actor = FiscalScope._telegram_id(user_id)
+        if len(parts) == 3 and accion == 'stop' and parts[2].isdigit():
             jid = int(parts[2])
             try:
                 ticket = await asyncio.to_thread(self._ticket, actor, 'cancelar', jid=jid)
@@ -117,108 +174,165 @@ class DdjjCargaFlow(PadronActDomFlow):
                 salida = None
             await query.answer('Cancelación pedida.' if salida and salida.get('cancelacion_solicitada') else 'No se pudo confirmar. Revisá Operaciones.')
             return True
-        if len(parts) == 3 and parts[1] == 'exec' and parts[2].isdigit():
-            jid = int(parts[2])
-            previo = self.autorizaciones.get((chat_id, actor))
-            if not previo:
-                await query.answer('La simulación cambió o ya fue autorizada. Revisala de nuevo.')
-                return True
-            texto = previo['autorizacion']
-            autorizacion = {'autorizacion': {'acepta': True, 'texto_version': texto['version'], 'huella': previo['huella']}}
-            ticket = await asyncio.to_thread(self._ticket, actor, 'autorizar', jid=jid)
-            salida = await asyncio.to_thread(self._llamar, 'autorizar', ticket, autorizacion)
-            if salida.get('id_carga'):
-                self.autorizaciones.pop((chat_id, actor), None)
-                await query.answer('Escritura autorizada. La carga continúa; no se presenta la declaración.')
-            else:
-                await query.answer((salida or {}).get('detalle') or 'No se pudo autorizar. Revisá la simulación.', show_alert=True)
+        if len(parts) == 4 and accion == 'exec' and parts[2].isdigit():
+            return await self._autorizar_escritura(query, chat_id, actor, int(parts[2]), parts[3])
+
+        key = self._key(chat_id, thread_id, user_id)
+        state = self.states.get(key)
+        if not state or parts[-1] != state.nonce or time.monotonic() - state.created_at > _STATE_TTL_SECONDS:
+            await query.answer('Esa oferta venció o ya fue utilizada. Volvé a empezar desde el menú.')
             return True
-        if not state or parts[-1] != state.nonce:
-            return await super().callback(adapter, query, data, chat_id, thread_id, user_id)
-        if len(parts) == 4 and parts[1] == 'dev' and parts[2].isdigit() and state.stage == 'elegir_devolucion':
-            papel = state.devoluciones.get(int(parts[2]))
-            if papel is None:
-                await query.answer('Esa devolución ya no está disponible.')
-                return True
-            try:
-                ticket = await asyncio.to_thread(self._ticket, actor, 'preflight', state.contributor['id'], state.periodo,
-                                                 papel['id_devolucion'], papel['revision'])
-                salida = await asyncio.to_thread(self._llamar, 'preflight', ticket)
-            except Exception:
-                salida = None
-            if not isinstance(salida, dict) or not salida.get('huella'):
-                detalle = (salida or {}).get('detalle') if isinstance(salida, dict) else None
-                await query.answer(detalle or 'No se pudo revisar la devolución. Actualizala y volvé a intentarlo.', show_alert=True)
-                return True
-            state.papel = papel
-            state.previo = salida
-            state.stage = 'autorizar'
-            await query.answer()
-            botones = [[InlineKeyboardButton(menu_label('✅', 'Autorizar y cargar'), callback_data=f'dc:auth:{state.nonce}')],
-                       [InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'dc:cancel:{state.nonce}')]]
-            await adapter._bot.send_message(chat_id=chat_id,
-                text=(f"{self.title} · {state.contributor['nombre']} · {state.periodo} · devolución {papel['id_devolucion']}\n"
-                      'Se cargan compras, aperturas, saldos, retenciones, percepciones y pagos a cuenta. '
-                      'Se finaliza el Libro F.2083 para habilitar la F.2051 como borrador. No se presenta la declaración de IVA.'),
-                reply_markup=InlineKeyboardMarkup(botones))
+        if len(parts) == 4 and accion == 'dev' and parts[2].isdigit() and state.stage == 'elegir_devolucion':
+            await self._revisar_devolucion(adapter, query, chat_id, actor, state, key, int(parts[2]))
             return True
-        if len(parts) == 3 and parts[1] == 'auth' and state.stage == 'autorizar':
-            texto = state.previo['autorizacion']
-            autorizacion = {'acepta': True, 'texto_version': texto['version'], 'huella': state.previo['huella']}
-            try:
-                ticket = await asyncio.to_thread(self._ticket, actor, 'cargar', state.contributor['id'], state.periodo,
-                                                 state.papel['id_devolucion'], state.papel['revision'])
-                salida = await asyncio.to_thread(self._llamar, 'cargar', ticket, autorizacion)
-            except Exception:
-                salida = None
-            if not isinstance(salida, dict) or not salida.get('id_carga'):
-                detalle = (salida or {}).get('detalle') if isinstance(salida, dict) else None
-                await query.answer(detalle or 'No se inició la carga. Revisá la autorización.', show_alert=True)
-                return True
-            jid = int(salida['id_carga'])
-            self.states.pop(key, None)
-            await query.answer('Carga autorizada.')
-            mensaje = await adapter._bot.send_message(chat_id=chat_id, text=f'{self.title} · carga {jid}\n{salida["progreso"]}',
-                                                       reply_markup=self._cancel(jid))
-            self.watchers[jid] = asyncio.create_task(self._mirar(mensaje, actor, jid))
+        if len(parts) == 3 and accion == 'auth' and state.stage == 'autorizar_simulacion':
+            await self._autorizar_simulacion(adapter, query, chat_id, actor, state, key)
             return True
-        return await super().callback(adapter, query, data, chat_id, thread_id, user_id)
+        await query.answer('Esa opción ya no está disponible.')
+        return True
+
+    async def _revisar_devolucion(self, adapter, query, chat_id, actor, state, key, id_devolucion):
+        papel = state.devoluciones.get(id_devolucion)
+        if papel is None:
+            await query.answer('Esa devolución ya no está disponible.')
+            return
+        state.stage = 'revisando_devolucion'
+        try:
+            ticket = await asyncio.to_thread(self._ticket, actor, 'preflight', state.contributor['id'], state.periodo,
+                                             papel['id_devolucion'], papel['revision'])
+            salida = await asyncio.to_thread(self._llamar, 'preflight', ticket)
+        except Exception:
+            salida = None
+        if self.states.get(key) is not state:
+            return
+        autorizacion = self._aceptacion(salida)
+        if autorizacion is None:
+            state.stage = 'elegir_devolucion'
+            detalle = salida.get('detalle') if isinstance(salida, dict) else None
+            await query.answer(detalle or 'No se pudo revisar la devolución. Actualizala y volvé a intentarlo.', show_alert=True)
+            return
+        state.papel = papel
+        state.autorizacion = autorizacion
+        state.nonce = secrets.token_hex(5)
+        state.stage = 'autorizar_simulacion'
+        await query.answer()
+        async def enviar(texto, **kw):
+            return await adapter._bot.send_message(chat_id=chat_id, text=texto, **kw)
+        await self._mostrar(enviar,
+            f"{self.title} · {state.contributor['nombre']} · {state.periodo} · devolución {id_devolucion}\n"
+            'Este paso sólo inicia la simulación. La escritura requiere otra autorización cuando esté listo el plan.\n\n'
+            + salida['autorizacion']['casilla'],
+            [[InlineKeyboardButton(menu_label('✅', 'Autorizar simulación'), callback_data=f'dc:auth:{state.nonce}')],
+             [InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'dc:cancel:{state.nonce}')]])
+
+    async def _autorizar_simulacion(self, adapter, query, chat_id, actor, state, key):
+        self.states.pop(key)
+        try:
+            ticket = await asyncio.to_thread(self._ticket, actor, 'cargar', state.contributor['id'], state.periodo,
+                                             state.papel['id_devolucion'], state.papel['revision'])
+            salida = await asyncio.to_thread(self._llamar, 'cargar', ticket, state.autorizacion)
+        except Exception:
+            salida = None
+        if not isinstance(salida, dict) or not salida.get('id_carga'):
+            detalle = salida.get('detalle') if isinstance(salida, dict) else None
+            await query.answer(detalle or 'No se inició la simulación. Volvé a revisar la devolución.', show_alert=True)
+            return
+        jid = int(salida['id_carga'])
+        await query.answer('Simulación autorizada. La escritura se confirma en otro paso.')
+        mensaje = await adapter._bot.send_message(chat_id=chat_id, text=f'{self.title} · carga {jid}\nSimulación en cola.',
+                                                   reply_markup=self._cancel(jid))
+        self.watchers[jid] = asyncio.create_task(self._mirar(mensaje, actor, jid))
+
+    async def _autorizar_escritura(self, query, chat_id, actor, jid, nonce):
+        key = (chat_id, actor, jid)
+        oferta = self.autorizaciones.get(key)
+        if oferta is None or oferta.nonce != nonce or time.monotonic() >= oferta.vence:
+            await query.answer('La oferta de escritura venció o ya fue utilizada. Revisá la simulación vigente.')
+            return True
+        self.autorizaciones.pop(key)
+        try:
+            ticket = await asyncio.to_thread(self._ticket, actor, 'autorizar',
+                                             revision=oferta.autorizacion['huella'], jid=jid)
+            salida = await asyncio.to_thread(self._llamar, 'autorizar', ticket, {'autorizacion': oferta.autorizacion})
+        except Exception:
+            salida = None
+        if isinstance(salida, dict) and salida.get('id_carga') == jid:
+            await query.answer('Escritura autorizada. La carga continúa en borrador, sin presentar.')
+        else:
+            detalle = salida.get('detalle') if isinstance(salida, dict) else None
+            await query.answer(detalle or 'No se pudo autorizar. Revisá la simulación vigente.', show_alert=True)
+        return True
 
     async def _mirar(self, mensaje, actor, jid):
-        ultimo = ''
+        ultima_vista = None
+        key = (mensaje.chat_id, actor, jid)
         try:
             while True:
                 ticket = await asyncio.to_thread(self._ticket, actor, 'estado', jid=jid)
                 salida = await asyncio.to_thread(self._llamar, 'estado', ticket)
-                if not isinstance(salida, dict) or not salida.get('estado'):
+                if not isinstance(salida, dict) or not salida.get('progreso'):
+                    detalle = salida.get('detalle') if isinstance(salida, dict) else None
+                    await mensaje.reply_text(detalle or 'No pude actualizar la carga. Revisá su estado en Operaciones.')
                     return
                 texto = f'{self.title} · carga {jid}\n{salida["progreso"]}'
-                if texto != ultimo:
-                    await mensaje.edit_text(texto, reply_markup=None if salida['estado'] not in ('pendiente', 'consultando', 'revision') else self._cancel(jid))
-                    ultimo = texto
-                if salida['estado'] == 'revision' and (mensaje.chat_id, actor) not in self.autorizaciones:
-                    previo = await asyncio.to_thread(self._llamar, 'autorizar', await asyncio.to_thread(self._ticket, actor, 'autorizar', jid=jid), 'GET')
-                    if previo.get('huella'):
-                        self.autorizaciones[(mensaje.chat_id, actor)] = previo
-                        botones = [[InlineKeyboardButton(menu_label('✅', 'Autorizar escritura'), callback_data=f'dc:exec:{jid}')],
-                                   [InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'dc:stop:{jid}')]]
-                        await mensaje.reply_text('Simulación terminada. Revisá las diferencias antes de autorizar la escritura:\n' + self._texto_plan(salida),
-                                                 reply_markup=InlineKeyboardMarkup(botones))
+                puede_cancelar = bool(salida.get('puede_cancelar'))
+                if (texto, puede_cancelar) != ultima_vista:
+                    await mensaje.edit_text(texto, reply_markup=self._cancel(jid) if puede_cancelar else None)
+                    ultima_vista = (texto, puede_cancelar)
+                if salida['estado'] == 'revision':
+                    oferta = self.autorizaciones.get(key)
+                    if oferta is None or time.monotonic() >= oferta.vence:
+                        if not await self._ofrecer_escritura(mensaje, actor, jid, key):
+                            return
+                else:
+                    self.autorizaciones.pop(key, None)
                 if salida.get('captcha_imagen'):
                     self.captcha_espera[(mensaje.chat_id, actor)] = jid
                     await mensaje.reply_text('ARCA pide un CAPTCHA. Respondé a este mensaje con el texto de la imagen que aparece en ARCA › Preparar › DDJJ IVA.')
                 if salida['estado'] not in ('pendiente', 'consultando', 'revision'):
                     return
                 await asyncio.sleep(3)
-        except Exception:
-            return
+        except Exception as exc:
+            log.warning('Seguimiento de DDJJ IVA no disponible: %s', type(exc).__name__)
         finally:
+            self.autorizaciones.pop(key, None)
             self.watchers.pop(jid, None)
 
+    async def _ofrecer_escritura(self, mensaje, actor, jid, key):
+        ticket = await asyncio.to_thread(self._ticket, actor, 'autorizar', jid=jid)
+        previo = await asyncio.to_thread(self._llamar, 'autorizar', ticket, metodo='GET')
+        autorizacion = self._aceptacion(previo)
+        if autorizacion is None:
+            detalle = previo.get('detalle') if isinstance(previo, dict) else None
+            await mensaje.reply_text(detalle or 'No pude obtener la autorización vigente. Revisá el plan en Operaciones.')
+            return False
+        plan = (previo.get('resultado') or {}).get('plan')
+        try:
+            if not isinstance(plan, dict):
+                raise ValueError('La previsión no incluye el plan de escritura.')
+            texto = self._texto_plan(plan)
+        except (KeyError, TypeError, ValueError):
+            await mensaje.reply_text('La previsión está incompleta. Revisá el plan en Operaciones.')
+            return False
+        oferta = OfertaEscritura(secrets.token_hex(5), time.monotonic() + _STATE_TTL_SECONDS, autorizacion)
+        self.autorizaciones[key] = oferta
+        await self._mostrar(mensaje.reply_text,
+            f'Simulación terminada · carga {jid}. Revisá el plan antes de autorizar la escritura.\n{texto}\n\n'
+            + previo['autorizacion']['casilla'],
+            [[InlineKeyboardButton(menu_label('✅', 'Autorizar escritura'), callback_data=f'dc:exec:{jid}:{oferta.nonce}')]])
+        return True
+
     async def text(self, adapter, msg):
+        if str(msg.chat_id) != str(msg.from_user.id):
+            return False
         actor = FiscalScope._telegram_id(msg.from_user.id)
         jid = self.captcha_espera.get((msg.chat_id, actor))
         if jid is None:
+            state = self.states.get(self._key(msg.chat_id, getattr(msg, 'message_thread_id', None), msg.from_user.id))
+            if state and time.monotonic() - state.created_at <= _STATE_TTL_SECONDS and state.stage in (
+                    'buscando_devoluciones', 'elegir_devolucion', 'revisando_devolucion', 'autorizar_simulacion'):
+                await msg.reply_text('Usá los botones de la devolución para continuar.')
+                return True
             return await super().text(adapter, msg)
         solucion = (msg.text or '').strip()
         if not re.fullmatch(r'[A-Za-z0-9]{4,20}', solucion):

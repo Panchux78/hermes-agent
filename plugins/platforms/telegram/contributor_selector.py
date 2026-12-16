@@ -309,7 +309,7 @@ async def route_active_selection(adapter, message, update_id=None) -> bool:
     thread = getattr(message, 'message_thread_id', None)
     actor = str(message.from_user.id)
     sessions = []
-    named = ('_apocrifos_flow', '_padron_act_dom_flow', '_sifere_actividades_flow',
+    named = ('_apocrifos_flow', '_ddjj_carga_flow', '_padron_act_dom_flow', '_sifere_actividades_flow',
              '_comarb_presentadas_flow', '_agip_ddjj_flow', '_portal_iva_flow',
              '_vencimientos_flow', '_constancias_flow', '_cruce_iva_flow',
              '_cruce_iva_meses_flow', '_conciliacion_mayor_flow')
