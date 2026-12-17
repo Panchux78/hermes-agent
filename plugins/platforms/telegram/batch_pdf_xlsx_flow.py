@@ -273,7 +273,7 @@ class BatchPdfXlsxFlow:
                         await query.edit_message_text(f"Sigo trabajando en el lote ({int(counts)} segundos)…", reply_markup=cancel)
                         return
                     current, total = counts.split("/", 1)
-                    label = "Procesando PDF" if phase == "processing" else "Preparando XLSX"
+                    label = "Procesando partes" if phase == "processing" else "Preparando XLSX"
                     await query.edit_message_text(f"{label} {current} de {total}…", reply_markup=cancel)
                 except Exception:
                     return

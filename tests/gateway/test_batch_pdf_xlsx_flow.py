@@ -254,6 +254,30 @@ def test_processing_progress_keeps_cancel_and_error_keeps_retry(tmp_path):
     asyncio.run(scenario())
 
 
+def test_processing_progress_counts_parts_not_source_pdfs(tmp_path):
+    async def scenario():
+        flow = BatchPdfXlsxFlow(project_dir=tmp_path)
+        flow._status = AsyncMock(return_value={"digest": "a" * 64})
+        flow._command = lambda *args: list(args)
+
+        async def run(key, command, progress):
+            await progress("processing:3/3")
+            await progress("rendering:1/3")
+            return {"status": "FAILED", "reason": "test"}
+
+        flow._run = run
+        query = SimpleNamespace(answer=AsyncMock(), edit_message_text=AsyncMock())
+
+        assert await flow.callback(None, query, "bx:p:batch", 20, None, "10")
+
+        messages = [call.args[0] for call in query.edit_message_text.await_args_list]
+        assert "Procesando partes 3 de 3…" in messages
+        assert "Preparando XLSX 1 de 3…" in messages
+        assert "Procesando PDF 3 de 3…" not in messages
+
+    asyncio.run(scenario())
+
+
 def test_inspection_failure_keeps_uploaded_archive(monkeypatch, tmp_path):
     async def scenario():
         flow = BatchPdfXlsxFlow(project_dir=tmp_path)
