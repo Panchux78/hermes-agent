@@ -9,6 +9,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.error import HTTPError
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
+from telegram.error import BadRequest
 from plugins.platforms.telegram import autorizacion_fiscal
 from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow,DeduccionesScope,State,_STATE_TTL_SECONDS
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
@@ -249,8 +250,9 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
             log.warning('padron externo telegram no completado clase=%s',type(exc).__name__)
             await msg.reply_text('No pude cargar el Excel. No se inició una consulta nueva; revisá el archivo y volvé a intentarlo.');return True
         self.states.pop(key,None);head='Padrón: Actividad y domicilio'
-        message=await msg.reply_text(head+'\nLeyendo el Excel externo…')
-        self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head,externo=True))
+        inicial = head+'\nLeyendo el Excel externo…'
+        message=await msg.reply_text(inicial)
+        self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head,externo=True,inicial=inicial))
         return True
 
     async def _borrador(self, actor, state, period, accion, aut=None):
@@ -327,6 +329,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
             'texto_desactualizado': autorizacion_fiscal.DESACTUALIZADA,
             'no_preparable': 'Faltan Libros IVA. Revisá Ficha › Impuestos › IVA y Accesos antes de volver a pedir el Borrador IVA e IIBB.',
             'borrador_en_curso': 'Ya hay un Borrador IVA e IIBB en curso. Consultá su estado en Operaciones.',
+            'ocupado': 'Ya hay una preparación en curso para ese período. Volvé a pedir el Borrador cuando termine.',
             'periodo_invalido': 'Elegí un mes ya terminado.',
             'sin_acceso': 'No pude verificar que tengas acceso para pedir el Borrador IVA e IIBB.',
         }.get(estado, 'No pude confirmar el pedido del Borrador IVA e IIBB. Revisá Operaciones antes de repetirlo.')
@@ -339,8 +342,9 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
         jid=int(resultado['id_consulta'])
         head=self.title+' · '+state.contributor['nombre']+' · '+period
         paso = 'Esperando para preparar el período en Portal IVA…' if resultado.get('preparacion') else 'Verificando Libros IVA conservados…'
-        message=await enviar(head+'\n'+paso,reply_markup=self._cancel(jid))
-        self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head))
+        inicial = head+'\n'+paso
+        message=await enviar(inicial,reply_markup=self._cancel(jid))
+        self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head,inicial=inicial))
         return True
 
     @staticmethod
@@ -349,16 +353,22 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
     @staticmethod
     def _cancel_externo(jid):return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label("✕", "Cancelar"),callback_data=f'pa:stopx:{jid}')]])
 
-    async def _watch_padron(self,message,actor,jid,head,externo=False):
-        last='';deadline=time.monotonic()+1800
+    async def _watch_padron(self,message,actor,jid,head,externo=False,*,inicial=None):
+        ultimo=(inicial,False);deadline=time.monotonic()+1800
         try:
             while time.monotonic()<deadline:
                 function='fn_padron_externo_telegram' if externo else 'fn_padron_act_dom_telegram'
                 rows=await asyncio.to_thread(self._query,f"SELECT console.{function}({actor},'estado',{jid})::text;")
                 if len(rows)!=1 or not isinstance(rows[0],dict):return
                 r=rows[0];terminal=r['estado'] in ('terminada','error','cancelada');text=head+'\n'+r['progreso']
-                if text!=last:
-                    await message.edit_text(text,reply_markup=None if terminal else (self._cancel_externo(jid) if externo else self._cancel(jid)));last=text
+                if (text,terminal)!=ultimo:
+                    try:
+                        await message.edit_text(text,reply_markup=None if terminal else (
+                            self._cancel_externo(jid) if externo else self._cancel(jid)))
+                    except BadRequest as exc:
+                        if 'message is not modified' not in str(exc).lower():
+                            raise
+                    ultimo=(text,terminal)
                 if terminal:return
                 await asyncio.sleep(3)
         except Exception as exc:log.warning('padron progreso no disponible consulta=%s clase=%s',jid,type(exc).__name__)

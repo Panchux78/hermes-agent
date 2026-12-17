@@ -100,6 +100,40 @@ class FlujoPadron(IsolatedAsyncioTestCase):
             self.assertEqual(adapter.send_document.await_args.kwargs['file_name'],p.name)
             self.assertIn("'enviada',12",write.call_args.args[0])
 
+    async def test_seguimiento_315_avanza_despues_de_un_estado_identico(self):
+        from telegram.error import BadRequest
+
+        flow = PadronActDomFlow()
+        state = State('990000002', 'nonce', 'periodo', 'uno', contributor=dict(id=1, nombre='Sintética'))
+        inicio = 'Esperando para preparar el período en Portal IVA…'
+        eventos = [(inicio, 'pendiente'), (inicio, 'pendiente'),
+                   ('Preparando el período en Portal IVA.', 'pendiente'), ('Listo.', 'terminada')]
+        mensaje = SimpleNamespace()
+        enviadas = []
+
+        async def editar(text, *, reply_markup):
+            if (text, reply_markup) == enviadas[-1]:
+                raise BadRequest('Message is not modified')
+            enviadas.append((text, reply_markup))
+
+        async def enviar(text, *, reply_markup):
+            enviadas.append((text, reply_markup))
+            return mensaje
+
+        mensaje.edit_text = editar
+        with (
+            patch.object(flow, '_borrador', AsyncMock(return_value=dict(
+                estado='encolada', id_consulta=315, preparacion=True))),
+            patch.object(flow, '_query', side_effect=[[dict(progreso=p, estado=e)] for p, e in eventos]),
+            patch('plugins.platforms.telegram.padron_act_dom_flow.asyncio.sleep', new_callable=AsyncMock),
+        ):
+            await flow._generar(enviar, 990000002, state, '09/2026')
+            await flow.watchers[315]
+        self.assertEqual([t.split('\n')[-1] for t, _ in enviadas], [inicio, eventos[2][0], 'Listo.'])
+        for _, botones in enviadas[:-1]:
+            self.assertEqual(botones.inline_keyboard[0][0].callback_data, 'pa:stop:315')
+        self.assertIsNone(enviadas[-1][1])
+
     async def test_entrega_no_sale_si_cambia_acceso(self):
         f=PadronActDomFlow();adapter=SimpleNamespace(send_document=AsyncMock(),_bot=SimpleNamespace(send_message=AsyncMock()))
         with patch.object(f,'_query',return_value=[dict(telegram_id=990000002,id_consulta=7)]),patch.object(f,'_write',return_value=[None]):await f.poll(adapter)
