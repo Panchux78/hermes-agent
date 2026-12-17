@@ -422,7 +422,7 @@ class BatchPdfXlsxFlow:
 
     @staticmethod
     def _output_matches_document(output: dict[str, Any], document: dict[str, Any]) -> bool:
-        account_key = str(document.get("account_key") or "unknown")
+        account_key = str(document.get("group_account_key") or document.get("account_key") or "unknown")
         alias = "general" if account_key == "unknown" else (
             "cuenta-" + hashlib.sha256(account_key.encode()).hexdigest()[:8]
         )
@@ -455,39 +455,53 @@ class BatchPdfXlsxFlow:
         matched = [doc for doc in documents if isinstance(doc, dict) and self._output_matches_document(output, doc)]
         if not matched:
             raise RuntimeError("BATCH_HISTORY_GROUP_EMPTY")
-        # #148: el consolidado pertenece al lote entero: se registra una vez por
-        # corrida, no una vez por cada PDF que incluye.
-        if any(item.get("estado") == "en_curso"
-               for item in (items.get(Path(str(doc.get("member_name", ""))).as_posix()[:255]) for doc in matched)
-               if item is not None):
-            await self.history.attach_run(
-                run, contributor_id=int(matched[0]["id_contribuyente"]),
-                output=path, output_relative=relative, rol="entregable", libro="consolidado",
-            )
-        incomplete = output.get("conversion_incomplete") is True
+        # #148: cada consolidado se adjunta una vez a la corrida, no una vez por PDF.
+        await self.history.attach_run(
+            run, contributor_id=int(matched[0]["id_contribuyente"]),
+            output=path, output_relative=relative, rol="entregable", libro="consolidado",
+        )
         for document in matched:
             reference = Path(str(document.get("member_name", ""))).as_posix()[:255]
             item = items.get(reference)
             if item is None or item.get("estado") != "en_curso":
                 continue
+            expected = {
+                str(candidate.get("document_part") or "") for candidate in documents
+                if isinstance(candidate, dict)
+                and Path(str(candidate.get("member_name", ""))).as_posix()[:255] == reference
+            }
+            part = str(document.get("document_part") or "")
+            rows_by_part = item.setdefault("_rows_by_part", {})
+            rows_by_part[part] = int(document.get("rows_ok", output.get("row_count", 0)) or 0)
+            incomplete_by_part = item.setdefault("_incomplete_by_part", {})
+            incomplete_by_part[part] = incomplete_by_part.get(part, False) or output.get("conversion_incomplete") is True
+            previous_by_part = item.setdefault("_previous_by_part", {})
+            previous_by_part[part] = previous_by_part.get(part, True) and already_delivered
+            periods_by_part = item.setdefault("_periods_by_part", {})
+            periods_by_part[part] = str(document.get("period", "")).replace("/", "-") or None
+            if set(rows_by_part) != expected:
+                continue
+            incomplete = any(incomplete_by_part.get(candidate, False) for candidate in expected)
+            previous = all(previous_by_part.get(candidate, False) for candidate in expected)
+            periods = {periods_by_part.get(candidate) for candidate in expected}
             await self.history.finish_item(
                 run, int(item["id_item"]), state="incompleto" if incomplete else "completado",
-                reason_code=("saldos_no_cierran" if incomplete else "ya_entregado_intento_anterior" if already_delivered else "archivo_entregado"),
+                reason_code=("saldos_no_cierran" if incomplete else "ya_entregado_intento_anterior" if previous else "archivo_entregado"),
                 reason_text=(
-                    "El PDF quedó incluido en el Excel consolidado, pero la cadena de saldos no cierra."
+                    "El PDF quedó incluido en los Excel consolidados, pero la cadena de saldos no cierra en al menos uno."
                     if incomplete else
-                    f"El resultado ya había sido entregado en un intento anterior al {run.attempt}."
-                    if already_delivered else "El PDF quedó incluido en el Excel consolidado entregado."
+                    f"Los resultados ya habían sido entregados en un intento anterior al {run.attempt}."
+                    if previous else "El PDF quedó incluido en los Excel consolidados entregados."
                 ),
                 effects=[
-                    {"codigo": "convertir", "realizado": not already_delivered,
-                     "detalle": "El resultado se reutilizó sin repetir la conversión." if already_delivered else "Conversión incluida en el consolidado."},
-                    {"codigo": "entregar", "realizado": not already_delivered,
-                     "detalle": "Ya entregado en un intento anterior." if already_delivered else "Telegram confirmó la entrega."},
+                    {"codigo": "convertir", "realizado": not previous,
+                     "detalle": "Los resultados se reutilizaron sin repetir la conversión." if previous else "Conversión incluida en los consolidados."},
+                    {"codigo": "entregar", "realizado": not previous,
+                     "detalle": "Ya entregados en un intento anterior." if previous else "Telegram confirmó las entregas."},
                 ],
                 contributor_id=int(document["id_contribuyente"]),
-                period=str(document.get("period", "")).replace("/", "-") or None,
-                delivered_count=int(document.get("rows_ok", output.get("row_count", 0)) or 0),
+                period=periods.pop() if len(periods) == 1 else None,
+                delivered_count=sum(rows_by_part.get(candidate, 0) for candidate in expected),
             )
             item["estado"] = "incompleto" if incomplete else "completado"
 

@@ -366,3 +366,60 @@ def test_history_marks_unbalanced_consolidated_as_incomplete(tmp_path):
         assert items["uno.pdf"]["estado"] == "incompleto"
 
     asyncio.run(scenario())
+
+
+def test_history_multicount_pdf_attaches_both_outputs_before_closing_once(tmp_path):
+    from plugins.platforms.telegram.bot_run_history import RunHandle
+
+    async def scenario():
+        history = SimpleNamespace(attach_run=AsyncMock(), finish_item=AsyncMock())
+        flow = BatchPdfXlsxFlow(project_dir=tmp_path, history=history)
+        flow.clients_root = tmp_path
+        first = tmp_path / "cuenta-1.xlsx"
+        second = tmp_path / "cuenta-2.xlsx"
+        first.write_bytes(b"ars-1")
+        second.write_bytes(b"ars-2")
+        run = RunHandle(40, 1, 1, None)
+        documents = [
+            {"member_name": "multi.pdf", "document_part": f"bbva:cuenta-{part}", "id_contribuyente": 3,
+             "entity_code": "banco_bbva", "currency": "ARS", "account_key": f"cuenta:{part}",
+             "period": "2024/04", "rows_ok": rows}
+            for part, rows in ((1, 4), (2, 3))
+        ]
+        items = {"multi.pdf": {"id_item": 1, "estado": "en_curso"}}
+        outputs = [
+            {"path": str(path), "ruta": f"estudios/1/ejemplo/cuenta-{part}.xlsx",
+             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": rows,
+             "account_alias": "cuenta-" + __import__("hashlib").sha256(f"cuenta:{part}".encode()).hexdigest()[:8],
+             "conversion_incomplete": part == 2}
+            for part, rows, path in ((1, 4, first), (2, 3, second))
+        ]
+        status = {"documents": documents}
+
+        await flow._history_finish_output(run, items, status, outputs[0], already_delivered=False)
+
+        assert history.attach_run.await_count == 1
+        assert history.finish_item.await_count == 0
+        assert items["multi.pdf"]["estado"] == "en_curso"
+
+        await flow._history_finish_output(run, items, status, outputs[1], already_delivered=False)
+
+        assert history.attach_run.await_count == 2
+        history.finish_item.assert_awaited_once()
+        finish = history.finish_item.await_args
+        assert finish.kwargs["state"] == "incompleto"
+        assert finish.kwargs["delivered_count"] == 7
+        assert items["multi.pdf"]["estado"] == "incompleto"
+
+    asyncio.run(scenario())
+
+
+def test_output_matching_uses_group_account_key_from_cbu_binding(tmp_path):
+    flow = BatchPdfXlsxFlow(project_dir=tmp_path)
+    account_key = "0270000000000000000000"
+    document = {"id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
+                "account_key": "unknown:sha256", "group_account_key": account_key}
+    output = {"id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
+              "account_alias": "cuenta-" + __import__("hashlib").sha256(account_key.encode()).hexdigest()[:8]}
+
+    assert flow._output_matches_document(output, document)

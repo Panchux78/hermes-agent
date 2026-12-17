@@ -269,10 +269,16 @@ class PdfXlsxFlow:
                 incomplete = any(raw.get("conversion_incomplete") is True for _, raw in deliveries)
                 final_result = dict(result)
                 first = deliveries[0][1]
+                generated_rows = sum(int(raw.get("rows_ok") or 0) for _, raw in deliveries)
+                delivered_rows = sum(int(raw.get("rows_ok") or 0) for _, raw in delivered_outputs)
                 final_result.update({
                     "id_contribuyente": first.get("id_contribuyente"),
                     "periodo": first.get("periodo"),
-                    "rows_ok": sum(int(raw.get("rows_ok") or 0) for _, raw in deliveries),
+                    "rows_ok": delivered_rows,
+                    "generated_rows_ok": generated_rows,
+                    "delivered_rows_ok": delivered_rows,
+                    "generated_file_count": len(deliveries),
+                    "delivered_file_count": len(delivered_outputs),
                     "conversion_incomplete": incomplete,
                 })
                 if history is not None:

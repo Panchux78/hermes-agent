@@ -695,7 +695,7 @@ def test_multicount_partial_delivery_is_not_reported_as_total_failure(monkeypatc
         second.write_bytes(b"usd")
         outputs = [
             {"output_path": str(first), "output_relative_to_clientes": "legajo/cuenta-ars.xlsx",
-             "id_contribuyente": 4, "periodo": "2026-08", "rows_ok": 2},
+             "id_contribuyente": 4, "periodo": "2026-08", "rows_ok": 12},
             {"output_path": str(second), "output_relative_to_clientes": "legajo/cuenta-usd.xlsx",
              "id_contribuyente": 4, "periodo": "2026-08", "rows_ok": 3},
         ]
@@ -720,6 +720,12 @@ def test_multicount_partial_delivery_is_not_reported_as_total_failure(monkeypatc
         assert finish.await_args.kwargs["state"] == "incompleto"
         assert finish.await_args.kwargs["reason_code"] == "entrega_parcial"
         assert "1 de 2 Excel" in finish.await_args.kwargs["reason_text"]
+        result = finish.await_args.kwargs["result"]
+        assert result["rows_ok"] == 12
+        assert result["delivered_rows_ok"] == 12
+        assert result["generated_rows_ok"] == 15
+        assert result["delivered_file_count"] == 1
+        assert result["generated_file_count"] == 2
         assert cruce.register_offer.call_count == 1
         assert cruce.register_offer.call_args.kwargs["ruta_relativa"] == "legajo/cuenta-ars.xlsx"
         texts = [call.kwargs["text"] for call in adapter._bot.send_message.await_args_list]
