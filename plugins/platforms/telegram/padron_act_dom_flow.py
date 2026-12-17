@@ -251,7 +251,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
             await msg.reply_text('No pude cargar el Excel. No se inició una consulta nueva; revisá el archivo y volvé a intentarlo.');return True
         self.states.pop(key,None);head='Padrón: Actividad y domicilio'
         inicial = head+'\nLeyendo el Excel externo…'
-        message=await msg.reply_text(inicial)
+        message=await msg.reply_text(inicial,reply_markup=self._cancel_externo(jid))
         self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head,externo=True,inicial=inicial))
         return True
 

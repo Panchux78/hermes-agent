@@ -258,6 +258,35 @@ class PadronExternoTelegram(IsolatedAsyncioTestCase):
         return SimpleNamespace(chat_id=990000002,from_user=SimpleNamespace(id=990000002),document=doc,
                                reply_to_message=None,reply_text=AsyncMock())
 
+    async def test_excel_externo_puede_cancelarse_desde_el_primer_mensaje(self):
+        flujo = PadronActDomFlow()
+        msg = self.mensaje()
+        estado = State('990000002', 'nonce', 'excel_externo', 'externo')
+        estado.estudio_externo = 1
+        flujo.states[flujo._key(msg.chat_id, None, msg.from_user.id)] = estado
+        ediciones = AsyncMock()
+        msg.reply_text.return_value.edit_text = ediciones
+        estados = [[dict(estado='consultando', progreso='Leyendo el Excel externo…')],
+                   [dict(estado='terminada', progreso='Listo')]]
+        with (
+            patch.object(flujo, '_write', return_value=[{'ticket': '2b0f6d1a-6c2e-4a43-9d5b-0a2f4f1c9e11'}]),
+            patch.object(flujo, '_enviar_externo', return_value={'id_consulta': 8}),
+            patch.object(flujo, '_query', side_effect=estados),
+            patch('plugins.platforms.telegram.padron_act_dom_flow.asyncio.sleep', new_callable=AsyncMock),
+        ):
+            self.assertTrue(await flujo.document(None, msg))
+            await flujo.watchers[8]
+
+        msg.reply_text.assert_awaited_once()
+        inicial = msg.reply_text.await_args
+        self.assertEqual(inicial.args[0], 'Padrón: Actividad y domicilio\nLeyendo el Excel externo…')
+        teclado = inicial.kwargs.get('reply_markup')
+        self.assertIsNotNone(teclado)
+        boton = teclado.inline_keyboard[0][0]
+        self.assertIn('Cancelar', boton.text)
+        self.assertEqual(boton.callback_data, 'pa:stopx:8')
+        ediciones.assert_awaited_once_with('Padrón: Actividad y domicilio\nListo', reply_markup=None)
+
     async def test_menu_externo_una_sola_cuenta_pide_excel(self):
         from plugins.platforms.telegram.padron_act_dom_flow import resumen_externo
         f=PadronActDomFlow();query=SimpleNamespace(answer=AsyncMock())
