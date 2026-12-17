@@ -48,11 +48,46 @@ class FlujoPadron(IsolatedAsyncioTestCase):
     async def test_submit_encola_mismo_periodo_sin_organismo(self):
         f=PadronActDomFlow();s=State('990000002','nonce','periodo','uno',contributor=dict(id=1,nombre='Sintética'))
         msg=SimpleNamespace(reply_text=AsyncMock());key=f._key(990000002,None,s.user_id)
-        with patch.object(f,'_write',return_value=[{'id_consulta':7}]) as write,patch.object(f,'_watch_padron',new_callable=AsyncMock):
+        f.states[key]=s
+        respuestas = [[{'estado':'libros_listos'}], [{'estado':'encolada','id_consulta':7}]]
+        with patch.object(f,'_write',side_effect=respuestas) as write,patch.object(f,'_watch_padron',new_callable=AsyncMock):
             await f._submit_period(None,msg,s,key,parse_period('09/2026','pa'))
             await f.watchers[7]
-        self.assertIn("'pedir',NULL,1,'09/2026'",write.call_args.args[0])
+        self.assertIn("1,'09/2026','revision',NULL",write.call_args_list[0].args[0])
+        self.assertIn("1,'09/2026','pedir',NULL",write.call_args.args[0])
         self.assertIn('Verificando Libros IVA',msg.reply_text.await_args.args[0])
+
+    async def test_sin_libros_exige_aceptar_la_revision_y_consume_el_boton(self):
+        f = PadronActDomFlow()
+        s = State('990000002','nonce','periodo','uno',contributor=dict(id=1,nombre='Sintética'))
+        chat = int(s.user_id)
+        key = f._key(chat,None,s.user_id)
+        f.states[key] = s
+        msg = SimpleNamespace(reply_text=AsyncMock())
+        adapter = SimpleNamespace(_bot=SimpleNamespace(send_message=AsyncMock()))
+        query = SimpleNamespace(answer=AsyncMock(),edit_message_text=AsyncMock(),edit_message_reply_markup=AsyncMock())
+        previa = dict(estado='requiere_autorizacion', faltan=['compras','ventas'], huella='a'*64,
+                      autorizacion=dict(version='1',casilla='Acepto la revisión',cartel_titulo='Sin autorización',
+                                       cartel_cuerpo='Marcá la casilla.'),
+                      registros=[dict(contribuyente='Sintética',configuracion=dict(prorrateo=False,importador=False,
+                                                                                   exportador=False))])
+        alta = dict(estado='encolada',id_consulta=8,preparacion=True)
+        with patch.object(f,'_write',side_effect=[[previa],[alta]]) as write, \
+                patch.object(f,'_watch_padron',new_callable=AsyncMock):
+            await f._submit_period(adapter,msg,s,key,parse_period('09/2026','pa'))
+            botones = msg.reply_text.await_args.kwargs['reply_markup'].inline_keyboard
+            marcar, autorizar = botones[0][0].callback_data, botones[1][0].callback_data
+            self.assertIn('Casilla',msg.reply_text.await_args.args[0].title())
+            await f.callback(adapter,query,autorizar,chat,None,s.user_id)
+            self.assertEqual(write.call_count,1)
+            await f.callback(adapter,query,marcar,chat,None,s.user_id)
+            await f.callback(adapter,query,autorizar,chat,None,s.user_id)
+            await f.callback(adapter,query,autorizar,chat,None,s.user_id)
+            await f.watchers[8]
+        self.assertEqual(write.call_count,2)
+        self.assertIn('"acepta": true',write.call_args.args[0])
+        self.assertIn(previa['huella'],write.call_args.args[0])
+        self.assertIn('Esperando para preparar',adapter._bot.send_message.await_args.kwargs['text'])
 
     async def test_entrega_archivo_real_conserva_nombre_y_verifica_hash(self):
         with tempfile.TemporaryDirectory() as d:

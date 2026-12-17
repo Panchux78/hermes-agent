@@ -2,13 +2,15 @@
 import asyncio
 import json
 import logging
+import secrets
 import time
 import uuid
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.error import HTTPError
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
-from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow,DeduccionesScope,State
+from plugins.platforms.telegram import autorizacion_fiscal
+from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeduccionesFlow,DeduccionesScope,State,_STATE_TTL_SECONDS
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import FiscalScope
 from plugins.platforms.telegram.menu_buttons import menu_label
@@ -163,6 +165,7 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
     title='Borrador IVA e IIBB'  # #199: ARCA › Preparar; la lista de CUIT desde Excel es ARCA › Consultar › Padrón: Actividad y domicilio
     organismo='ARCA'
     back_page='om:arca_preparar'
+    accion_autorizar = 'Autorizar y generar borrador'
     rechazos={'sin_permiso':'Tu usuario no tiene permiso para consultar el padrón.',
               'sin_acceso':'No encontré un contribuyente que puedas consultar. Probá con nombre, CUIT o slug.'}
 
@@ -171,10 +174,23 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
     def _scope(self):return DeduccionesScope(self._query,'ARCA')
     def cancel_pending(self,chat_id,thread_id,user_id):self.states.pop(self._key(chat_id,thread_id,user_id),None)
 
+    async def text(self, adapter, msg):
+        user_id = str(getattr(msg.from_user, 'id', ''))
+        state = self.states.get(self._key(msg.chat_id, getattr(msg, 'message_thread_id', None), user_id))
+        if state and time.monotonic() - state.created_at <= _STATE_TTL_SECONDS:
+            if state.stage == 'autorizar':
+                await msg.reply_text('Marcá la casilla y tocá «Autorizar y generar borrador» o «Cancelar» en el mensaje anterior.')
+                return True
+            if state.stage == 'revisando':
+                return True
+        return await super().text(adapter, msg)
+
     async def callback(self,adapter,query,data,chat_id,thread_id,user_id):
         if not data.startswith('pa:'):return False
         if str(chat_id)!=str(user_id):await query.answer('Esta consulta se realiza por privado.');return True
         parts=data.split(':');actor=FiscalScope._telegram_id(user_id);key=self._key(chat_id,thread_id,user_id)
+        if len(parts)==3 and parts[1] in ('am','au'):
+            return await self._confirmar_preparacion(adapter, query, chat_id, key, actor, parts[1], parts[2])
         if data=='pa:externo':
             try:
                 await asyncio.to_thread(self._scope().require_actor,user_id)
@@ -237,15 +253,93 @@ class PadronActDomFlow(ComarbDeduccionesFlow):
         self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head,externo=True))
         return True
 
+    async def _borrador(self, actor, state, period, accion, aut=None):
+        cid = int(state.contributor['id'])
+        periodo = "'" + period.replace("'", "''") + "'"
+        dato = autorizacion_fiscal.literal_sql(aut) if aut else 'NULL'
+        try:
+            rows = await asyncio.to_thread(self._write,
+                f"SELECT console.fn_borrador_iva_telegram({actor},{cid},{periodo},'{accion}',{dato})::text;")
+        except Exception:
+            return {}
+        return rows[0] if len(rows)==1 and isinstance(rows[0],dict) else {}
+
     async def _submit_period(self,adapter,msg,state,key,selection):
-        actor=FiscalScope._telegram_id(state.user_id);cid=int(state.contributor['id']);period=selection.visible[0]
-        try:rows=await asyncio.to_thread(self._write,f"SELECT console.fn_padron_act_dom_telegram({actor},'pedir',NULL,{cid},'{period}')::text;")
-        except Exception:rows=[]
-        if len(rows)!=1 or not isinstance(rows[0],dict):
-            await msg.reply_text('No se pudo confirmar el pedido. Revisá Operaciones antes de repetirlo.');return True
-        self.states.pop(key,None);jid=int(rows[0]['id_consulta'])
+        from plugins.platforms.telegram.iva_configuracion import resumen
+        actor = FiscalScope._telegram_id(state.user_id)
+        period = selection.visible[0]
+        state.stage = 'revisando'
+        previa = await self._borrador(actor, state, period, 'revision')
+        if self.states.get(key) is not state or state.stage != 'revisando':
+            return True
+        if previa.get('estado') == 'libros_listos':
+            self.states.pop(key,None)
+            return await self._generar(msg.reply_text, actor, state, period)
+        registros = previa.get('registros') or []
+        aut = autorizacion_fiscal.nueva({'texto': previa.get('autorizacion'), 'huella': previa.get('huella')})
+        if previa.get('estado') != 'requiere_autorizacion' or len(registros) != 1 or not aut:
+            self.states.pop(key,None)
+            await msg.reply_text(self._rechazo_borrador(previa.get('estado')))
+            return True
+        registro = registros[0]
+        detalle = (f"{self.title} · {period}\n{registro['contribuyente']}\n"
+                   f"Faltan los libros de {' y '.join(previa['faltan'])}. Se va a preparar el período en Portal IVA "
+                   "y después se va a armar el Borrador IVA e IIBB. No se presenta la DDJJ.\n\n"
+                   + resumen({'faltantes': [], 'valor': registro['configuracion']}))
+        aut['detalle'] = detalle
+        state.stage, state.periodo, state.autorizacion = 'autorizar', period, aut
+        state.nonce, state.created_at = secrets.token_hex(5), time.monotonic()
+        await msg.reply_text(autorizacion_fiscal.mensaje(detalle, aut),
+            reply_markup=autorizacion_fiscal.teclado(self.callback_prefix,state.nonce,aut,self.accion_autorizar))
+        return True
+
+    async def _confirmar_preparacion(self, adapter, query, chat_id, key, actor, accion, nonce):
+        state = self.states.get(key)
+        if (not state or state.stage != 'autorizar' or state.nonce != nonce or not state.autorizacion
+                or time.monotonic()-state.created_at > _STATE_TTL_SECONDS):
+            await query.answer(autorizacion_fiscal.VENCIDA[:200], show_alert=True)
+            return True
+        aut = state.autorizacion
+        if accion == 'am':
+            aut['marcada'] = not aut['marcada']
+            await query.answer('Casilla marcada' if aut['marcada'] else 'Casilla sin marcar')
+            await query.edit_message_text(autorizacion_fiscal.mensaje(aut['detalle'],aut),
+                reply_markup=autorizacion_fiscal.teclado(self.callback_prefix,nonce,aut,self.accion_autorizar))
+            return True
+        async def enviar(text, reply_markup=None):
+            return await adapter._bot.send_message(chat_id=chat_id,text=text,reply_markup=reply_markup)
+        if not aut['marcada']:
+            await autorizacion_fiscal.avisar_sin_marcar(query, enviar, aut)
+            return True
+        self.states.pop(key,None)
+        await query.answer('Confirmación recibida')
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return await self._generar(enviar, actor, state, state.periodo, aut)
+
+    @staticmethod
+    def _rechazo_borrador(estado):
+        return {
+            'sin_autorizacion': 'El período necesita autorización. Volvé a pedir el Borrador IVA e IIBB para revisarla.',
+            'autorizacion_invalidada': autorizacion_fiscal.INVALIDADA,
+            'texto_desactualizado': autorizacion_fiscal.DESACTUALIZADA,
+            'no_preparable': 'Faltan Libros IVA. Revisá Ficha › Impuestos › IVA y Accesos antes de volver a pedir el Borrador IVA e IIBB.',
+            'borrador_en_curso': 'Ya hay un Borrador IVA e IIBB en curso. Consultá su estado en Operaciones.',
+            'periodo_invalido': 'Elegí un mes ya terminado.',
+            'sin_acceso': 'No pude verificar que tengas acceso para pedir el Borrador IVA e IIBB.',
+        }.get(estado, 'No pude confirmar el pedido del Borrador IVA e IIBB. Revisá Operaciones antes de repetirlo.')
+
+    async def _generar(self, enviar, actor, state, period, aut=None):
+        resultado = await self._borrador(actor, state, period, 'pedir', aut)
+        if resultado.get('estado') != 'encolada':
+            await enviar(self._rechazo_borrador(resultado.get('estado')))
+            return True
+        jid=int(resultado['id_consulta'])
         head=self.title+' · '+state.contributor['nombre']+' · '+period
-        message=await msg.reply_text(head+'\nVerificando Libros IVA conservados…',reply_markup=self._cancel(jid))
+        paso = 'Esperando para preparar el período en Portal IVA…' if resultado.get('preparacion') else 'Verificando Libros IVA conservados…'
+        message=await enviar(head+'\n'+paso,reply_markup=self._cancel(jid))
         self.watchers[jid]=asyncio.create_task(self._watch_padron(message,actor,jid,head))
         return True
 
