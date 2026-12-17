@@ -299,6 +299,7 @@ class BatchPdfXlsxFlow:
                         text += f"\n{unsent} archivo(s) guardados no se pudieron enviar; quedaron para revisión."
                     await query.edit_message_text(text, reply_markup=self._confirmation_keyboard(batch_id))
                     return True
+            status = await self._status(key, batch_id, user_id, str(chat_id))
             outputs = result.get("outputs") if isinstance(result.get("outputs"), list) else []
             await query.edit_message_text(f"Lote procesado. Entregando {len(outputs)} archivo(s)…")
             delivered = 0
@@ -436,9 +437,10 @@ class BatchPdfXlsxFlow:
     @staticmethod
     def _document_rows(status: dict[str, Any], document: dict[str, Any]) -> int:
         part = document.get("document_part")
-        key = str(document["sha256"]) + (f"#{part}" if part is not None else "")
+        sha256 = document.get("sha256")
         processed = status.get("processed_documents")
-        if isinstance(processed, dict):
+        if sha256 is not None and isinstance(processed, dict):
+            key = str(sha256) + (f"#{part}" if part is not None else "")
             current = processed.get(key)
             if isinstance(current, dict) and isinstance(current.get("rows_ok"), int):
                 return current["rows_ok"]

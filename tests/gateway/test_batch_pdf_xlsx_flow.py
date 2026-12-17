@@ -368,18 +368,23 @@ def test_history_marks_unbalanced_consolidated_as_incomplete(tmp_path):
     asyncio.run(scenario())
 
 
-def test_history_multicount_pdf_attaches_both_outputs_before_closing_once(tmp_path):
+def test_first_process_uses_post_status_counts_and_closes_each_pdf(tmp_path):
     from plugins.platforms.telegram.bot_run_history import RunHandle
 
     async def scenario():
-        history = SimpleNamespace(attach_run=AsyncMock(), finish_item=AsyncMock())
+        run = RunHandle(40, 1, 1, None)
+        items = [{"id_item": 1, "referencia": "a.pdf", "estado": "en_curso"},
+                 {"id_item": 2, "referencia": "b.pdf", "estado": "en_curso"}]
+        history = SimpleNamespace(
+            start_batch=AsyncMock(return_value=run), prepare_items=AsyncMock(return_value=items),
+            attach_run=AsyncMock(), finish_item=AsyncMock(), close=AsyncMock(),
+        )
         flow = BatchPdfXlsxFlow(project_dir=tmp_path, history=history)
         flow.clients_root = tmp_path
         first = tmp_path / "cuenta-1.xlsx"
         second = tmp_path / "cuenta-2.xlsx"
         first.write_bytes(b"ars-1")
         second.write_bytes(b"ars-2")
-        run = RunHandle(40, 1, 1, None)
         documents = [
             {"member_name": "a.pdf", "document_part": "bbva:cuenta-1", "sha256": "sha-a",
              "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
@@ -391,41 +396,42 @@ def test_history_multicount_pdf_attaches_both_outputs_before_closing_once(tmp_pa
              "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
              "account_key": "cuenta:1", "period": "2024/04"},
         ]
-        items = {"a.pdf": {"id_item": 1, "estado": "en_curso"}, "b.pdf": {"id_item": 2, "estado": "en_curso"}}
         outputs = [
-            {"path": str(first), "ruta": "estudios/1/ejemplo/cuenta-1.xlsx",
+            {"path": str(first), "ruta": "estudios/1/ejemplo/cuenta-1.xlsx", "sha256": "c" * 64,
              "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": 9,
-             "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:1").hexdigest()[:8]},
-            {"path": str(second), "ruta": "estudios/1/ejemplo/cuenta-2.xlsx",
+             "document_count": 2, "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:1").hexdigest()[:8]},
+            {"path": str(second), "ruta": "estudios/1/ejemplo/cuenta-2.xlsx", "sha256": "d" * 64,
              "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": 3,
-             "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:2").hexdigest()[:8],
+             "document_count": 1, "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:2").hexdigest()[:8],
              "conversion_incomplete": True},
         ]
-        status = {
-            "documents": documents,
-            "processed_documents": {
-                "sha-a#bbva:cuenta-1": {"rows_ok": 4},
-                "sha-a#bbva:cuenta-2": {"rows_ok": 3},
-                "sha-b#bbva:cuenta-1": {"rows_ok": 5},
-            },
-        }
+        initial_status = {"digest": "a" * 64, "documents": documents, "processed_documents": {}}
+        processed_status = dict(initial_status, processed_documents={
+            "sha-a#bbva:cuenta-1": {"rows_ok": 4},
+            "sha-a#bbva:cuenta-2": {"rows_ok": 3},
+            "sha-b#bbva:cuenta-1": {"rows_ok": 5},
+        })
+        flow._status = AsyncMock(side_effect=[initial_status, processed_status])
+        flow._command = lambda *args: list(args)
+        flow._run = AsyncMock(side_effect=[{"status": "COMPLETED", "outputs": outputs}, {"status": "OK"}, {"status": "OK"}])
+        query = SimpleNamespace(answer=AsyncMock(), edit_message_text=AsyncMock())
+        adapter = SimpleNamespace(send_document=AsyncMock(return_value=SimpleNamespace(success=True)))
 
-        await flow._history_finish_output(run, items, status, outputs[0], already_delivered=False)
+        assert await flow.callback(adapter, query, "bx:p:batch-1", 20, None, "10")
 
-        assert history.attach_run.await_count == 1
-        history.finish_item.assert_awaited_once()
-        assert history.finish_item.await_args.kwargs["delivered_count"] == 5
-        assert items["a.pdf"]["estado"] == "en_curso"
-        assert items["b.pdf"]["estado"] == "completado"
-
-        await flow._history_finish_output(run, items, status, outputs[1], already_delivered=False)
-
+        assert flow._status.await_count == 2
+        assert adapter.send_document.await_count == 2
         assert history.attach_run.await_count == 2
         assert history.finish_item.await_count == 2
-        finish = history.finish_item.await_args
-        assert finish.kwargs["state"] == "incompleto"
-        assert finish.kwargs["delivered_count"] == 7
-        assert items["a.pdf"]["estado"] == "incompleto"
+        finishes = {call.args[1]: call.kwargs for call in history.finish_item.await_args_list}
+        assert finishes[2]["delivered_count"] == 5
+        assert finishes[2]["state"] == "completado"
+        assert finishes[1]["delivered_count"] == 7
+        assert finishes[1]["state"] == "incompleto"
+        assert items[0]["estado"] == "incompleto"
+        assert items[1]["estado"] == "completado"
+        history.close.assert_awaited_once()
+        assert "Atención: el saldo inicial" in query.edit_message_text.await_args.args[0]
 
     asyncio.run(scenario())
 
