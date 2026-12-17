@@ -433,6 +433,20 @@ class BatchPdfXlsxFlow:
             and str(output.get("account_alias")) == alias
         )
 
+    @staticmethod
+    def _document_rows(status: dict[str, Any], document: dict[str, Any]) -> int:
+        part = document.get("document_part")
+        key = str(document["sha256"]) + (f"#{part}" if part is not None else "")
+        processed = status.get("processed_documents")
+        if isinstance(processed, dict):
+            current = processed.get(key)
+            if isinstance(current, dict) and isinstance(current.get("rows_ok"), int):
+                return current["rows_ok"]
+        rows = document.get("rows_ok")
+        if isinstance(rows, int):
+            return rows
+        raise RuntimeError("BATCH_HISTORY_DOCUMENT_COUNT_INVALID")
+
     async def _history_finish_output(
         self, run: RunHandle | None, items: dict[str, dict[str, Any]], status: dict[str, Any],
         output: dict[str, Any], *, already_delivered: bool,
@@ -472,7 +486,7 @@ class BatchPdfXlsxFlow:
             }
             part = str(document.get("document_part") or "")
             rows_by_part = item.setdefault("_rows_by_part", {})
-            rows_by_part[part] = int(document.get("rows_ok", output.get("row_count", 0)) or 0)
+            rows_by_part[part] = self._document_rows(status, document)
             incomplete_by_part = item.setdefault("_incomplete_by_part", {})
             incomplete_by_part[part] = incomplete_by_part.get(part, False) or output.get("conversion_incomplete") is True
             previous_by_part = item.setdefault("_previous_by_part", {})

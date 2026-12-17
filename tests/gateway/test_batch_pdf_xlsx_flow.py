@@ -381,35 +381,51 @@ def test_history_multicount_pdf_attaches_both_outputs_before_closing_once(tmp_pa
         second.write_bytes(b"ars-2")
         run = RunHandle(40, 1, 1, None)
         documents = [
-            {"member_name": "multi.pdf", "document_part": f"bbva:cuenta-{part}", "id_contribuyente": 3,
-             "entity_code": "banco_bbva", "currency": "ARS", "account_key": f"cuenta:{part}",
-             "period": "2024/04", "rows_ok": rows}
-            for part, rows in ((1, 4), (2, 3))
+            {"member_name": "a.pdf", "document_part": "bbva:cuenta-1", "sha256": "sha-a",
+             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
+             "account_key": "cuenta:1", "period": "2024/04"},
+            {"member_name": "a.pdf", "document_part": "bbva:cuenta-2", "sha256": "sha-a",
+             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
+             "account_key": "cuenta:2", "period": "2024/04"},
+            {"member_name": "b.pdf", "document_part": "bbva:cuenta-1", "sha256": "sha-b",
+             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
+             "account_key": "cuenta:1", "period": "2024/04"},
         ]
-        items = {"multi.pdf": {"id_item": 1, "estado": "en_curso"}}
+        items = {"a.pdf": {"id_item": 1, "estado": "en_curso"}, "b.pdf": {"id_item": 2, "estado": "en_curso"}}
         outputs = [
-            {"path": str(path), "ruta": f"estudios/1/ejemplo/cuenta-{part}.xlsx",
-             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": rows,
-             "account_alias": "cuenta-" + __import__("hashlib").sha256(f"cuenta:{part}".encode()).hexdigest()[:8],
-             "conversion_incomplete": part == 2}
-            for part, rows, path in ((1, 4, first), (2, 3, second))
+            {"path": str(first), "ruta": "estudios/1/ejemplo/cuenta-1.xlsx",
+             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": 9,
+             "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:1").hexdigest()[:8]},
+            {"path": str(second), "ruta": "estudios/1/ejemplo/cuenta-2.xlsx",
+             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": 3,
+             "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:2").hexdigest()[:8],
+             "conversion_incomplete": True},
         ]
-        status = {"documents": documents}
+        status = {
+            "documents": documents,
+            "processed_documents": {
+                "sha-a#bbva:cuenta-1": {"rows_ok": 4},
+                "sha-a#bbva:cuenta-2": {"rows_ok": 3},
+                "sha-b#bbva:cuenta-1": {"rows_ok": 5},
+            },
+        }
 
         await flow._history_finish_output(run, items, status, outputs[0], already_delivered=False)
 
         assert history.attach_run.await_count == 1
-        assert history.finish_item.await_count == 0
-        assert items["multi.pdf"]["estado"] == "en_curso"
+        history.finish_item.assert_awaited_once()
+        assert history.finish_item.await_args.kwargs["delivered_count"] == 5
+        assert items["a.pdf"]["estado"] == "en_curso"
+        assert items["b.pdf"]["estado"] == "completado"
 
         await flow._history_finish_output(run, items, status, outputs[1], already_delivered=False)
 
         assert history.attach_run.await_count == 2
-        history.finish_item.assert_awaited_once()
+        assert history.finish_item.await_count == 2
         finish = history.finish_item.await_args
         assert finish.kwargs["state"] == "incompleto"
         assert finish.kwargs["delivered_count"] == 7
-        assert items["multi.pdf"]["estado"] == "incompleto"
+        assert items["a.pdf"]["estado"] == "incompleto"
 
     asyncio.run(scenario())
 
