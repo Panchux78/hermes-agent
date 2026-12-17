@@ -156,6 +156,31 @@ def test_process_delivers_each_group_and_marks_it(monkeypatch, tmp_path):
     asyncio.run(scenario())
 
 
+def test_process_warns_about_unbalanced_output_in_caption_and_final_message(tmp_path):
+    async def scenario():
+        flow = BatchPdfXlsxFlow(project_dir=tmp_path)
+        output = tmp_path / "grupo.xlsx"
+        output.write_bytes(b"xlsx")
+        query = SimpleNamespace(answer=AsyncMock(), edit_message_text=AsyncMock())
+        adapter = SimpleNamespace(send_document=AsyncMock(return_value=SimpleNamespace(success=True)))
+        flow._status = AsyncMock(return_value={"digest": "a" * 64})
+        flow._command = lambda *args: list(args)
+        flow._run = AsyncMock(side_effect=[
+            {"status": "COMPLETED", "outputs": [{
+                "path": str(output), "sha256": "b" * 64, "document_count": 1, "row_count": 4,
+                "delivered": False, "conversion_incomplete": True,
+            }]},
+            {"status": "OK"},
+        ])
+
+        assert await flow.callback(adapter, query, "bx:p:batch-1", 20, None, "10")
+
+        assert "no coincide con el saldo final" in adapter.send_document.await_args.kwargs["caption"]
+        assert "Atención: el saldo inicial más los movimientos no coincide con el saldo final" in query.edit_message_text.await_args.args[0]
+
+    asyncio.run(scenario())
+
+
 def test_real_subprocess_timeout_reaps_parent_and_releases_slot(tmp_path):
     import sys
     import pytest
@@ -310,5 +335,34 @@ def test_history_registers_consolidated_once_per_run_and_closes_each_pdf(tmp_pat
         assert history.finish_item.await_count == 3
         assert all("output" not in call.kwargs for call in history.finish_item.await_args_list)
         assert [item["estado"] for item in items.values()] == ["completado"] * 3
+
+    asyncio.run(scenario())
+
+
+
+def test_history_marks_unbalanced_consolidated_as_incomplete(tmp_path):
+    from plugins.platforms.telegram.bot_run_history import RunHandle
+
+    async def scenario():
+        history = SimpleNamespace(attach_run=AsyncMock(), finish_item=AsyncMock())
+        flow = BatchPdfXlsxFlow(project_dir=tmp_path, history=history)
+        flow.clients_root = tmp_path
+        output = tmp_path / "consolidado.xlsx"
+        output.write_bytes(b"xlsx")
+        run = RunHandle(40, 1, 1, None)
+        documents = [{"member_name": "uno.pdf", "id_contribuyente": 3, "entity_code": "bco", "currency": "ARS",
+                      "account_key": "cuenta-1", "period": "2026/05", "rows_ok": 4}]
+        items = {"uno.pdf": {"id_item": 1, "estado": "en_curso"}}
+        result = {"path": str(output), "ruta": "estudios/1/ejemplo/consolidado.xlsx",
+                  "id_contribuyente": 3, "entity_code": "bco", "currency": "ARS",
+                  "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta-1").hexdigest()[:8],
+                  "row_count": 4, "conversion_incomplete": True}
+
+        await flow._history_finish_output(run, items, {"documents": documents}, result, already_delivered=False)
+
+        finish = history.finish_item.await_args
+        assert finish.kwargs["state"] == "incompleto"
+        assert finish.kwargs["reason_code"] == "saldos_no_cierran"
+        assert items["uno.pdf"]["estado"] == "incompleto"
 
     asyncio.run(scenario())

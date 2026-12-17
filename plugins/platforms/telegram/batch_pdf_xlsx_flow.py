@@ -309,7 +309,10 @@ class BatchPdfXlsxFlow:
                 if already_delivered:
                     delivered += 1
                 else:
-                    delivery = await adapter.send_document(chat_id=str(chat_id), file_path=str(path), file_name=PdfXlsxFlow._delivery_filename(path), caption=f"{output.get('document_count', 0)} resumen(es), {output.get('row_count', 0)} movimiento(s).", metadata={"thread_id": thread_id} if thread_id is not None else None)
+                    caption = ("Conversión incompleta: el saldo inicial más los movimientos no coincide con el saldo final."
+                               if output.get("conversion_incomplete") is True else
+                               f"{output.get('document_count', 0)} resumen(es), {output.get('row_count', 0)} movimiento(s).")
+                    delivery = await adapter.send_document(chat_id=str(chat_id), file_path=str(path), file_name=PdfXlsxFlow._delivery_filename(path), caption=caption, metadata={"thread_id": thread_id} if thread_id is not None else None)
                     if not delivery.success:
                         await query.edit_message_text("El lote se procesó, pero no pude entregar todos los Excel. Podés volver a tocar Procesar para reintentar los pendientes.", reply_markup=self._confirmation_keyboard(batch_id))
                         return True
@@ -325,9 +328,12 @@ class BatchPdfXlsxFlow:
                 reason_code="pdf_sin_salida",
                 reason_text="El PDF no quedó asociado a un Excel consolidado.",
             )
+            incomplete = any(output.get("conversion_incomplete") is True for output in outputs)
             await query.edit_message_text(
                 f"Listo. Se entregaron {delivered} archivo(s). "
                 f"Agregados en este intento: {added}; ya entregados: {delivered-added}."
+                + (" Atención: el saldo inicial más los movimientos no coincide con el saldo final en al menos un documento."
+                   if incomplete else "")
             )
             return True
         if data.startswith("bx:c:"):
@@ -458,15 +464,18 @@ class BatchPdfXlsxFlow:
                 run, contributor_id=int(matched[0]["id_contribuyente"]),
                 output=path, output_relative=relative, rol="entregable", libro="consolidado",
             )
+        incomplete = output.get("conversion_incomplete") is True
         for document in matched:
             reference = Path(str(document.get("member_name", ""))).as_posix()[:255]
             item = items.get(reference)
             if item is None or item.get("estado") != "en_curso":
                 continue
             await self.history.finish_item(
-                run, int(item["id_item"]), state="completado",
-                reason_code=("ya_entregado_intento_anterior" if already_delivered else "archivo_entregado"),
+                run, int(item["id_item"]), state="incompleto" if incomplete else "completado",
+                reason_code=("saldos_no_cierran" if incomplete else "ya_entregado_intento_anterior" if already_delivered else "archivo_entregado"),
                 reason_text=(
+                    "El PDF quedó incluido en el Excel consolidado, pero la cadena de saldos no cierra."
+                    if incomplete else
                     f"El resultado ya había sido entregado en un intento anterior al {run.attempt}."
                     if already_delivered else "El PDF quedó incluido en el Excel consolidado entregado."
                 ),
@@ -480,7 +489,7 @@ class BatchPdfXlsxFlow:
                 period=str(document.get("period", "")).replace("/", "-") or None,
                 delivered_count=int(document.get("rows_ok", output.get("row_count", 0)) or 0),
             )
-            item["estado"] = "completado"
+            item["estado"] = "incompleto" if incomplete else "completado"
 
     async def _history_finish_open_items(
         self, run: RunHandle | None, items: dict[str, dict[str, Any]], *, state: str,
@@ -665,7 +674,7 @@ class BatchPdfXlsxFlow:
             period_start = group.get("period_start") or (periods[0] if periods else "sin período")
             period_end = group.get("period_end") or (periods[-1] if periods else period_start)
             span = str(period_start) if period_start == period_end else f"{period_start} a {period_end}"
-            pdf_count = int(group.get("pdf_count") or 0)
+            pdf_count = int(group.get("source_pdf_count") or group.get("pdf_count") or 0)
             pdf_label = "PDF" if pdf_count == 1 else "PDFs"
             lines.append(f"{group.get('contributor_name')} — {group.get('entity_name')}: {pdf_count} {pdf_label}, {group.get('currency')}, {span}")
             if group.get("account_count", 1) > 1:
