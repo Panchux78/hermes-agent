@@ -23,6 +23,7 @@ from plugins.platforms.telegram.copiativos_flow import CopiativosFlow
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
 from plugins.platforms.telegram.cruce_iva_meses_flow import CruceIvaMesesFlow
 from plugins.platforms.telegram.fiscal_query_flow import FiscalQueryFlow
+from plugins.platforms.telegram.hechos_contables_flow import HechosContablesFlow
 from plugins.platforms.telegram.menu_buttons import MENU_DIRECTO, MENU_PAGINAS
 from plugins.platforms.telegram.padron_act_dom_flow import PadronActDomFlow
 from plugins.platforms.telegram.portal_iva_ddjj_carga_flow import DdjjCargaFlow
@@ -94,11 +95,12 @@ ENTRIES = (
     Entry('cruce-iva', 'bancos', 'cx:start', 'cruce_iva', 'cx'),
     Entry('cruce-varios-meses', 'bancos', 'cx:meses', 'cruce_iva_meses', 'cxm'),
     Entry('conciliacion-mayor', 'bancos', 'cm:start', 'conciliacion_mayor', 'cm'),
+    Entry('hechos-contables', 'contabilidad', 'hc:start', 'hechos_contables', 'hc', 'casillas'),
 )
 CASES = ('una', 'varias', 'ninguna', 'repetido', 'no-elegible')
 # These functions' identity queries omit people outside the actor's scope.
 # Operation-specific conditions (files, period, access to download) come later.
-IDENTITY_ONLY = {'vencimientos', 'constancias', 'cruce-iva', 'cruce-varios-meses',
+IDENTITY_ONLY = {'hechos-contables', 'vencimientos', 'constancias', 'cruce-iva', 'cruce-varios-meses',
                  'conciliacion-mayor', 'apoc-uno', 'apoc-varios', 'borrador-iva-iibb', 'cargar-ddjj-iva',
                  'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades', 'copiativos', 'vep'}
 FIRST = dict(id=71, nombre='Luisa Duragoma Accesorios Norte', cuit='20000000001', slug='accesorios',
@@ -145,6 +147,9 @@ class Harness:
                                        visible=lambda _, term: self.search(term))
         portal._scope = lambda *_: fiscal_scope
         portal._query = portal._write = self.unexpected_db
+        if entry.attr == 'hechos_contables':
+            portal._query = self.db
+            adapter._hechos_contables_flow = HechosContablesFlow(portal)
         if entry.attr == 'copiativos':
             portal._query = self.db
             adapter._copiativos_flow = CopiativosFlow(portal)
@@ -205,6 +210,9 @@ class Harness:
             return []
         if 'fn_copiativos_telegram_cartera(42)' in sql:
             return [row for row in ROWS if row['id'] != DENIED['id']]
+        if 'fn_contabilidad_telegram_cartera(42)' in sql:
+            return [dict(id=row['id'], nombre=row['nombre'], cuit=row['cuit'], slug=row['slug'], asignado=True)
+                    for row in ROWS if row['id'] != DENIED['id']]
         if 'fn_lote_contribuyentes_telegram(42,' in sql:
             return [dict(id=row['id'], nombre=row['nombre'], cuit=row['cuit'], asignado=True,
                          elegible=bool(row['access_id']), motivo=None if row['access_id'] else 'No tiene acceso verificado.')
@@ -509,7 +517,7 @@ def alternative_entries():
         if alias not in canonicos:
             yield alias, lotes[destino]
     for entry in lotes.values():
-        if entry.attr != 'copiativos':  # Función nueva, sin botón histórico individual.
+        if entry.attr not in {'hechos_contables', 'copiativos'}:
             yield f'{entry.prefix}:uno', replace(entry, mode='uno')
     csv = next(entry for entry in ENTRIES if entry.key == 'libros-csv')
     yield 'pi:generar', csv
