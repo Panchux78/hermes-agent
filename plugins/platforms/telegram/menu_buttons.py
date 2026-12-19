@@ -30,7 +30,8 @@ ARCA_PREPARAR = (
 )
 # página -> (página anterior, botones). «main» suma Administración y Ayuda según quién mira.
 MENU_PAGINAS = {
-    'main': (None, (('🏛️', 'Organismos fiscales', 'om:organismos'), ('🏦', 'Bancos', 'om:bancos'), ('🧰', 'Herramientas', 'om:herramientas'))),
+    'main': (None, (('🏛️', 'Organismos fiscales', 'om:organismos'), ('🏦', 'Bancos', 'om:bancos'),
+                    ('📊', 'Contabilidad', 'om:contabilidad'), ('🧰', 'Herramientas', 'om:herramientas'))),
     'organismos': ('main', (('🏛️', 'ARCA', 'om:arca'), ('💵', 'AGIP', 'om:agip'), ('🪙', 'ARBA', 'om:arba'), ('🌿', 'Tucumán', 'om:tucuman'),
                             ('🌾', 'Santa Fe', 'om:santafe'), ('🏔️', 'Córdoba', 'om:cordoba'), ('🤝', 'COMARB', 'om:comarb'))),
     'arca': ('organismos', (('🔎', 'Consultar', 'om:arca_consultar'), ('🧾', 'Preparar', 'om:arca_preparar'))),
@@ -48,6 +49,7 @@ MENU_PAGINAS = {
                         ('🔀', 'Cruce con Libros IVA', 'cx:start'), ('📦', 'Cruce de varios meses con Libros IVA', 'cx:meses'),
                         ('⚖️', 'Conciliación con el mayor', 'cm:start'))),
     'herramientas': ('main', (('🔒', 'Proteger PDF', 'ps:protect:start'), ('🔓', 'Desbloquear PDF', 'ps:unlock:start'))),
+    'contabilidad': ('main', (('📋', 'Hechos contables', 'hc:start'),)),
     'ayuda': ('main', (('ℹ️', 'Qué hace ContaBot', 'om:que_hace'), ('💬', 'Hacer una consulta', 'om:consulta'))),
     'que_hace': ('ayuda', ()),
     'consulta': ('ayuda', ()),

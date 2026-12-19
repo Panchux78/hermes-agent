@@ -69,6 +69,8 @@ class PeriodSpec:
 
 SPECS = {
     'conciliacion-mayor': PeriodSpec('Conciliación con el mayor', frozenset({'month','range'}), max_months=12),
+    'hechos-contables': PeriodSpec('Hechos contables', frozenset({'month', 'range'}), max_months=12,
+                                   min_year=2000, max_year=2099),
     'pa': PeriodSpec('Borrador IVA e IIBB',min_year=2010,max_year=2099,closed=True),
     'dc': PeriodSpec('DDJJ IVA', min_year=2010, max_year=2099, closed=True),
     'apo': PeriodSpec('Proveedores apócrifos', min_year=2000, max_year=2099),
