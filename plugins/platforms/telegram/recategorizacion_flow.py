@@ -20,7 +20,7 @@ from telegram.error import BadRequest
 
 from plugins.platforms.telegram.comarb_deducciones_flow import (ComarbDeduccionesFlow, FiscalScope, RECHAZOS, State,
                                                                 _STATE_TTL_SECONDS)
-from plugins.platforms.telegram.contributor_selector import PICK_AT_LEAST_ONE, Lote, selection_command
+from plugins.platforms.telegram.contributor_selector import MAXIMO, PICK_AT_LEAST_ONE, Lote, selection_command
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import _literal
 from plugins.platforms.telegram.menu_buttons import menu_label
@@ -82,8 +82,10 @@ class RecategorizacionFlow(ComarbDeduccionesFlow):
             lista = rows[0] if len(rows) == 1 and isinstance(rows[0], list) else None
             if lista is None:
                 raise ValueError('lista_no_verificada')
+            # La cartera entera entra en un pedido «todos» (la base la recalcula): sin el tope de 200 del selector.
             lote = Lote.desde_filas(nonce, [
-                {'id': e['id_contribuyente'], 'nombre': e['nombre'], 'cuit': e.get('cuit')} for e in lista])
+                {'id': e['id_contribuyente'], 'nombre': e['nombre'], 'cuit': e.get('cuit')} for e in lista],
+                maximo=max(MAXIMO, len(lista)))
         except Exception:
             await query.answer('No disponible')
             await adapter._bot.send_message(chat_id=chat_id, text='No pude leer tus monotributistas en la base. No se consultó ARCA.')
@@ -136,7 +138,8 @@ class RecategorizacionFlow(ComarbDeduccionesFlow):
         elegidos = [int(i['id']) for i in self._elegidos(state)]
         # «Marcar todos» + Listo es «Todos los monotributistas»: el mismo pedido que «Todos» del panel (la base
         # recalcula la cartera al encolar) y, si ya hay uno activo, se sigue ése.
-        todos = state.modo == 'lote' and len(elegidos) > 1 and {int(i['id']) for i in state.lote.elegibles} == set(elegidos)
+        todos = state.modo == 'lote' and len(state.lote.elegibles) > 1 and (
+            state.lote.todos or {int(i['id']) for i in state.lote.elegibles} == set(elegidos))
         seleccion = 'todos' if todos else 'uno' if len(elegidos) == 1 else 'seleccion'
         ids = 'NULL::bigint[]' if todos else f"ARRAY[{','.join(map(str, elegidos))}]::bigint[]"
         try:
@@ -284,6 +287,10 @@ async def actualizar(flow, adapter, actor, pedido):
             await operar('parte', {'archivo': archivo['nombre'], 'resultado': 'en_panel'})
             continue
         titulo = texto if archivo.get('partes', 1) == 1 else f"{texto}\nParte {archivo['parte']} de {archivo['partes']}"
+        # Intención anotada antes de mandar (dictamen 3652): si el proceso se corta entre el envío y el registro del
+        # resultado, la base la toma como incierta al reclamar y no la reenvía. Sin la anotación, no sale.
+        if not await operar('parte', {'archivo': archivo['nombre'], 'resultado': 'saliendo'}):
+            continue
         try:
             resultado = _resultado_envio(await adapter.send_document(
                 chat_id=str(actor), file_path=str(path), file_name=archivo['nombre'], caption=titulo[:1000]))

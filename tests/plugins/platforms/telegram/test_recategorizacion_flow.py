@@ -177,6 +177,9 @@ def _entrega(tmp_path, monkeypatch, archivos, envios, cierre='enviada', vistas=N
 
     def write(sql):
         accion = _accion(sql)
+        if accion == 'parte' and _datos(sql)['resultado'] == 'saliendo':
+            acciones.append('saliendo')          # intención anotada antes de cada envío
+            return [{'ok': True}]
         acciones.append(accion)
         if accion == 'parte':
             partes.append(_datos(sql))
@@ -199,7 +202,7 @@ def _parte(n, entrega='pendiente'):
 
 def test_entrega_privada_parte_por_parte(monkeypatch, tmp_path):
     acciones, partes, ad = _entrega(tmp_path, monkeypatch, [_parte(1), _parte(2)], [NS(success=True), NS(success=True)])
-    assert acciones == ['estado', 'mostrado', 'reclamar', 'estado', 'parte', 'estado', 'parte', 'cerrar']
+    assert acciones == ['estado', 'mostrado', 'reclamar', 'estado', 'saliendo', 'parte', 'estado', 'saliendo', 'parte', 'cerrar']
     assert partes == [{'archivo': 'p1.xlsx', 'resultado': 'enviada'}, {'archivo': 'p2.xlsx', 'resultado': 'enviada'}]
     assert ad.send_document.await_args.kwargs['chat_id'] == '100'
     assert ad.send_document.await_args.kwargs['caption'].endswith('Parte 2 de 2')
@@ -282,3 +285,95 @@ def test_accion_desconocida_no_llega_a_la_base():
     with pytest.raises(ValueError):
         rf._operar(flow, 100, 7, "estado');DROP")
     flow._write.assert_not_called()
+
+
+# --------------------------------------------------------------------------- dictamen 3652
+@pytest.mark.parametrize('total', [2, 201, 450])
+def test_marcar_todos_con_cartera_grande_es_todos(total):
+    """«Marcar todos» + Listo con más de 200 elegibles sigue siendo el pedido «todos» del panel."""
+    vistos = []
+    flow, ad = _flow(lambda s: vistos.append(s) or ([{'estado': 'ok', 'id_pedido': 7}] if 'encolar' in s else [{'ok': True}])), _adapter()
+    filas = [{'id_contribuyente': i, 'nombre': f'Caso {i:03}', 'cuit': '20000000001'} for i in range(1, total + 1)]
+    flow._query = lambda _sql: [filas]
+
+    async def escenario():
+        await flow._abrir_lote(ad, _query(), 100, flow._key(100, None, '100'), '100', 'n1')
+        state = flow.states[flow._key(100, None, '100')]
+        assert state.lote.maximo >= total
+        for accion in ('la', 'lc'):                     # el teclado cambia de nonce en cada toque
+            await flow.callback(ad, _query(), f'rm:{accion}:{state.lote.nonce}', 100, None, '100')
+        state = flow.states[flow._key(100, None, '100')]
+        await flow.callback(ad, _query(), f'rm:v:{state.nonce}:{VUELTA}', 100, None, '100')
+
+    asyncio.run(escenario())
+    encolar = [s for s in vistos if 'encolar_telegram' in s]
+    assert len(encolar) == 1 and ",'todos',NULL::bigint[]" in encolar[0]
+
+
+def test_marcar_todos_con_tope_del_selector_sigue_siendo_todos():
+    """El selector común conserva su tope de 200: «Marcar todos» sin filtro igual se pide como «todos»."""
+    lote = Lote.desde_filas('n1', [{'id': i, 'nombre': f'Caso {i:03}'} for i in range(1, 202)])
+    assert lote.accion('a') and len(lote.elegidos) == 200 and lote.todos
+    lote.accion('u', '5')
+    assert not lote.todos                               # desmarcar uno deja de ser «todos»
+    filtrado = Lote.desde_filas('n2', [{'id': i, 'nombre': f'Caso {i:03}'} for i in range(1, 30)])
+    filtrado.filtrar('Caso 01')
+    filtrado.accion('a')
+    assert not filtrado.todos                           # «todos» de un filtro es una selección
+
+
+def test_corte_entre_envio_y_registro_no_reenvia(monkeypatch, tmp_path):
+    """La parte sale, el registro del resultado se corta. La intención quedó anotada: al reclamar, la base la
+    da por incierta y no se vuelve a mandar."""
+    papel = tmp_path / 'p.xlsx'
+    papel.write_bytes(b'x')
+    monkeypatch.setattr(rf, 'archivo_guardado', lambda *_: papel)
+    partes, cortar = {}, [True]
+
+    def write(sql):
+        accion = _accion(sql)
+        if accion == 'parte':
+            dato = _datos(sql)
+            if dato['resultado'] != 'saliendo' and cortar[0]:
+                raise ConnectionError('registro del resultado interrumpido')
+            partes[dato['archivo']] = dato['resultado']
+            return [{'ok': True}]
+        if accion == 'reclamar':                        # como la base: «saliendo» pasa a incierta
+            partes.update({k: 'incierta' for k, v in partes.items() if v == 'saliendo'})
+        if accion == 'cerrar':
+            return [{'ok': True, 'entrega': 'incierta'}]
+        if accion in ('estado', 'reclamar'):
+            return [{'titulo': 'R', 'progreso': 'Listo.', 'mensaje_id': 900, 'activo': False, 'cancelable': False,
+                     'archivos': [{**_parte(1), 'entrega': partes.get('p1.xlsx', 'pendiente')}]}]
+        return [{'ok': True}]
+
+    flow, ad = NS(clients_root=tmp_path, _write=write), _adapter()
+    ad.send_document = AsyncMock(return_value=NS(success=True))
+    with pytest.raises(ConnectionError):
+        asyncio.run(rf.actualizar(flow, ad, 100, 7))
+    assert partes == {'p1.xlsx': 'saliendo'} and ad.send_document.await_count == 1
+    cortar[0] = False
+    asyncio.run(rf.actualizar(flow, ad, 100, 7))
+    assert ad.send_document.await_count == 1 and partes == {'p1.xlsx': 'incierta'}
+    assert rf.RUTA_PANEL in ad.enviados[-1][1]
+
+
+def test_sin_intencion_anotada_no_se_envia(monkeypatch, tmp_path):
+    papel = tmp_path / 'p.xlsx'
+    papel.write_bytes(b'x')
+    monkeypatch.setattr(rf, 'archivo_guardado', lambda *_: papel)
+
+    def write(sql):
+        accion = _accion(sql)
+        if accion == 'parte':
+            return [None]                               # la base no aceptó la anotación
+        if accion == 'cerrar':
+            return [{'ok': True, 'entrega': 'pendiente', 'reintento': True}]
+        if accion in ('estado', 'reclamar'):
+            return [{'titulo': 'R', 'progreso': 'Listo.', 'mensaje_id': 900, 'activo': False, 'cancelable': False,
+                     'archivos': [_parte(1)]}]
+        return [{'ok': True}]
+
+    flow, ad = NS(clients_root=tmp_path, _write=write), _adapter()
+    asyncio.run(rf.actualizar(flow, ad, 100, 7))
+    ad.send_document.assert_not_awaited()
