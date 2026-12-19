@@ -7,6 +7,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -263,6 +264,20 @@ def _texto(valor, maximo=180):
     return ' '.join(str(valor or '').split())[:maximo]
 
 
+def _formato_pesos(valor):
+    try:
+        importe = Decimal(valor)
+    except (InvalidOperation, TypeError, ValueError):
+        return '—'
+    if not importe.is_finite():
+        return '—'
+    # Mismo redondeo de presentación que Intl.NumberFormat('es-AR') en el panel.
+    with localcontext() as contexto:
+        contexto.rounding = ROUND_HALF_UP
+        numero = format(importe, ',.2f').translate(str.maketrans(',.', '.,'))
+    return f"-$ {numero[1:]}" if numero.startswith('-') else f"$ {numero}"
+
+
 def _detalle(caso):
     libro = {'compras': 'Compras', 'ventas': 'Ventas'}.get(caso['libro'], 'Libro')
     titulo = f"{_texto(caso['contribuyente'])} · {libro} · {caso['periodo']}"
@@ -281,8 +296,7 @@ def _detalle(caso):
             fecha = '/'.join(reversed(fila['fecha'].split('-')))
             detalle = f"{fecha} · {_texto(fila['comprobante'], 90)} · {_texto(fila.get('contraparte'), 70)}"
             if fila.get('importe_ars') is not None:
-                importe = _texto(fila['importe_ars'], 70).replace('.', ',')
-                detalle += f" · ARS {importe}"
+                detalle += f" · {_formato_pesos(fila['importe_ars'])}"
             linea = _texto(fila.get('condicion_iva') or fila.get('aviso'), 130)
             if fila.get('consultado_en'):
                 fecha_padron = datetime.fromisoformat(fila['consultado_en']).astimezone(_ART).strftime('%d/%m/%Y')

@@ -12,6 +12,7 @@ from plugins.platforms.telegram import execution_origin
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.contributor_selector import route_active_selection
 from plugins.platforms.telegram.copiativos_flow import CopiativosFlow, _consultar, _mensajes
+from plugins.platforms.telegram.menu_buttons import ARCA_CONSULTAS
 
 ACTOR = 901000343
 LLAVE = '67118122-66d1-45a4-96b1-9717957bd15a'
@@ -131,6 +132,27 @@ def test_denegacion_no_carga_cartera_ni_emite_boleto():
     assert 'no tiene permiso' in adapter._bot.send_message.await_args.kwargs['text']
     assert not flow.states
     db._write_query.assert_not_called()
+
+
+def test_copiativos_es_la_ultima_consulta_de_arca():
+    assert [callback for _, _, callback in ARCA_CONSULTAS[-4:]] == [
+        'om:arca_libros', 'pi:ddjj', 'pi:f931', 'cv:start',
+    ]
+
+
+@pytest.mark.parametrize(('importe', 'esperado'), [
+    ('1234.50', '$ 1.234,50'),
+    ('-12345.01', '-$ 12.345,01'),
+    ('1234567.5', '$ 1.234.567,50'),
+    ('1.005', '$ 1,01'),
+    ('-1.005', '-$ 1,01'),
+    ('9007199254740993.10', '$ 9.007.199.254.740.993,10'),
+])
+def test_vista_previa_muestra_pesos_como_en_el_panel(importe, esperado):
+    caso = RESULTADO['casos'][1]
+    fila = dict(caso['muestra'][0], importe_ars=importe)
+    mensajes = _mensajes(dict(estado='completa', casos=[dict(caso, muestra=[fila])]))
+    assert f' · {esperado} · ' in mensajes[-1]
 
 
 def test_mensajes_conservan_casos_sin_libro_y_respetan_el_limite_de_telegram():

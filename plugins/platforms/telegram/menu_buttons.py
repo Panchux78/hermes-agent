@@ -17,9 +17,9 @@ ARCA_CONSULTAS = (
     ('📊', 'CCMA Obligaciones y pagos', 'fq:ccma'),
     ('📑', 'Mis Comprobantes', 'pi:mc'),
     ('📚', 'Libros IVA', 'om:arca_libros'),
-    ('📖', 'Copiativos de IVA', 'cv:start'),
     ('🧾', 'DDJJ IVA a Excel', 'pi:ddjj'),
     ('🧾', 'DDJJ F.931 a Excel', 'pi:f931'),
+    ('📖', 'Copiativos de IVA', 'cv:start'),
 )
 ARCA_PREPARAR = (
     ('🧾', 'Portal IVA', 'pp:lote'),
