@@ -312,7 +312,7 @@ async def route_active_selection(adapter, message, update_id=None) -> bool:
     named = ('_apocrifos_flow', '_ddjj_carga_flow', '_padron_act_dom_flow', '_sifere_actividades_flow',
              '_comarb_presentadas_flow', '_agip_ddjj_flow', '_portal_iva_flow',
              '_vencimientos_flow', '_constancias_flow', '_cruce_iva_flow',
-             '_cruce_iva_meses_flow', '_conciliacion_mayor_flow', '_hechos_contables_flow')
+             '_cruce_iva_meses_flow', '_conciliacion_mayor_flow', '_hechos_contables_flow', '_copiativos_flow')
     apoc = getattr(adapter, '_apocrifos_flow', None)
     for flow in (*(getattr(adapter, name, None) for name in named), *iibb_flows(adapter).values()):
         if flow is None:
@@ -320,7 +320,7 @@ async def route_active_selection(adapter, message, update_id=None) -> bool:
         key = flow._key(chat, thread, actor)
         state = flow.states.get(key)
         if getattr(state, 'stage', None) in {'buscar', 'lote', 'client', 'batch_clients', 'contributor', 'search',
-                                            'hechos_periodo', 'hechos_corte_fecha'}:
+                                            'hechos_periodo', 'hechos_corte_fecha', 'copiativos_periodo'}:
             sessions.append((state.created_at, flow.states, key, flow))
     fiscal = getattr(adapter, '_fiscal_query_flow', None)
     if fiscal is not None:

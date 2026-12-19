@@ -19,6 +19,7 @@ from plugins.platforms.telegram.comarb_deducciones_flow import ComarbDeducciones
 from plugins.platforms.telegram.conciliacion_mayor_flow import ConciliacionMayorFlow
 from plugins.platforms.telegram.constancias_flow import ConstanciasFlow
 from plugins.platforms.telegram.contributor_selector import ContributorOffer, Lote
+from plugins.platforms.telegram.copiativos_flow import CopiativosFlow
 from plugins.platforms.telegram.cruce_iva_flow import CruceIvaFlow
 from plugins.platforms.telegram.cruce_iva_meses_flow import CruceIvaMesesFlow
 from plugins.platforms.telegram.fiscal_query_flow import FiscalQueryFlow
@@ -76,6 +77,7 @@ ENTRIES = (
     Entry('mis-comprobantes', ARCA, 'pi:mc', 'portal_iva', 'pi'),
     Entry('libros-excel', ARCA, 'om:arca_libros', 'portal_iva', 'pi', 'varios', submenu='pi:lote'),
     Entry('libros-csv', ARCA, 'om:arca_libros', 'portal_iva', 'pi', submenu='pi:descargar'),
+    Entry('copiativos', ARCA, 'cv:start', 'copiativos', 'cv', 'casillas'),
     Entry('ddjj-iva', ARCA, 'pi:ddjj', 'portal_iva', 'pi'),
     Entry('f931', ARCA, 'pi:f931', 'portal_iva', 'pi', 'varios'),
     Entry('preparar-portal-iva', 'arca_preparar', 'pp:lote', 'pp', 'pp', 'casillas'),
@@ -98,7 +100,7 @@ CASES = ('una', 'varias', 'ninguna', 'repetido', 'no-elegible')
 # Operation-specific conditions (files, period, access to download) come later.
 IDENTITY_ONLY = {'vencimientos', 'constancias', 'cruce-iva', 'cruce-varios-meses',
                  'conciliacion-mayor', 'apoc-uno', 'apoc-varios', 'borrador-iva-iibb', 'cargar-ddjj-iva',
-                 'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades', 'vep'}
+                 'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades', 'copiativos', 'vep'}
 FIRST = dict(id=71, nombre='Luisa Duragoma Accesorios Norte', cuit='20000000001', slug='accesorios',
              study_id=1, access_id=25, holder_cuit='20000000001', representative_id=71, relation_id=5)
 SECOND = dict(FIRST, id=72, nombre='Luisa de Ejemplo', cuit='20000000002', slug='segunda')
@@ -143,6 +145,9 @@ class Harness:
                                        visible=lambda _, term: self.search(term))
         portal._scope = lambda *_: fiscal_scope
         portal._query = portal._write = self.unexpected_db
+        if entry.attr == 'copiativos':
+            portal._query = self.db
+            adapter._copiativos_flow = CopiativosFlow(portal)
         portal._iva_reason = lambda *_: 'sin_consultar'
         portal._reject = AsyncMock()
         adapter._fiscal_query_flow = FiscalQueryFlow(portal)
@@ -198,6 +203,8 @@ class Harness:
             return [{'allowed': True}]
         if 'fn_constancia_telegram_estudios(42)' in sql:
             return []
+        if 'fn_copiativos_telegram_cartera(42)' in sql:
+            return [row for row in ROWS if row['id'] != DENIED['id']]
         if 'fn_lote_contribuyentes_telegram(42,' in sql:
             return [dict(id=row['id'], nombre=row['nombre'], cuit=row['cuit'], asignado=True,
                          elegible=bool(row['access_id']), motivo=None if row['access_id'] else 'No tiene acceso verificado.')
@@ -384,7 +391,8 @@ def test_menu_contributor_matrix(entry, case, monkeypatch, tmp_path):
             assert 'No encontré contribuyentes' in h.messages[-1][0]
             assert DENIED['nombre'] not in h.messages[-1][0]
             cancel = next(cb for cb in h.last_buttons() if ':cancel:' in cb)
-            await h.click(cancel.replace(':cancel:', ':select:') + ':74')
+            action = 'lt' if entry.mode == 'casillas' else 'select'
+            await h.click(cancel.replace(':cancel:', f':{action}:') + ':74')
             assert not h.selected()
             await choose('Norte', 71)
         else:
@@ -501,7 +509,8 @@ def alternative_entries():
         if alias not in canonicos:
             yield alias, lotes[destino]
     for entry in lotes.values():
-        yield f'{entry.prefix}:uno', replace(entry, mode='uno')
+        if entry.attr != 'copiativos':  # Función nueva, sin botón histórico individual.
+            yield f'{entry.prefix}:uno', replace(entry, mode='uno')
     csv = next(entry for entry in ENTRIES if entry.key == 'libros-csv')
     yield 'pi:generar', csv
 
