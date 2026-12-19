@@ -1,0 +1,276 @@
+"""#341 · ARCA › Preparar › Recategorización de Monotributo por Telegram.
+
+Mismo selector de contribuyentes que las otras funciones de lote (#243: Lote compartido, `rm:lote`), misma cola,
+alcance y papel que el panel (console.fn_recategorizacion_*, migración 0229). Sólo por privado. No presenta ni
+recategoriza ante ARCA: prepara el papel de trabajo y lo entrega a quien lo pidió, si sigue alcanzando a todos los
+contribuyentes del libro.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import secrets
+import time
+from datetime import date
+from typing import Any
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest
+
+from plugins.platforms.telegram.comarb_deducciones_flow import (ComarbDeduccionesFlow, FiscalScope, RECHAZOS, State,
+                                                                _STATE_TTL_SECONDS)
+from plugins.platforms.telegram.contributor_selector import PICK_AT_LEAST_ONE, Lote, selection_command
+from plugins.platforms.telegram.documentos_contabot import archivo_guardado
+from plugins.platforms.telegram.fiscal_scope import _literal
+from plugins.platforms.telegram.menu_buttons import menu_label
+
+log = logging.getLogger(__name__)
+TITULO = 'Recategorización de Monotributo'
+MESES = ('enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre',
+         'noviembre', 'diciembre')
+LIMITE_TELEGRAM = 45_000_000
+OPERAR = frozenset({'estado', 'mensaje', 'mostrado', 'reclamar', 'enviada', 'error', 'cancelar'})
+MOTIVOS = {
+    'no_elegible': 'Alguno de los contribuyentes ya no está a tu alcance o dejó de ser monotributista con acceso ARCA.',
+    'sin_elegibles': 'No hay monotributistas con acceso ARCA verificado a tu alcance.',
+    'varios_estudios': 'Elegí contribuyentes de un mismo estudio.',
+    'vuelta_o_seleccion_invalida': 'Esa recategorización todavía no cerró o la selección no es válida.',
+    'actor': 'Tu usuario de Telegram no está vinculado a ContaBot.',
+}
+
+
+def vueltas_cerradas(hoy: date | None = None, cantidad: int = 4) -> list[tuple[str, str]]:
+    """Las mismas que el panel: enero mira ene–dic del año anterior; julio, jul–jun. Sólo con la ventana cerrada."""
+    hoy = hoy or date.today()
+    out = []
+    for y in range(hoy.year + 1, 2020, -1):
+        for m in (7, 1):
+            corte = date(y - 1, 12, 31) if m == 1 else date(y, 6, 30)
+            if corte >= hoy or len(out) >= cantidad:
+                continue
+            out.append((f'{y}-{m:02d}', f'{MESES[m - 1].capitalize()} {y} · rige desde {MESES[m]}'))
+    return out
+
+
+def _cancelar_pedido(pedido: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'rm:c:{int(pedido)}')]])
+
+
+class RecategorizacionFlow(ComarbDeduccionesFlow):
+    callback_prefix = 'rm'
+    title = TITULO
+    organismo = 'ARCA'
+    back_page = 'om:arca_preparar'
+    cartera_en_selector = False   # «todos» = Marcar todos + Listo, con el teclado común sin retoques (#243)
+    rechazos = RECHAZOS
+
+    def _lote_titulo(self) -> str:
+        return ('ARCA › Preparar › Recategorización de Monotributo\nContribuyentes\n'
+                'Prepara el papel de trabajo con lo que hay en Mis Comprobantes y consulta a ARCA sólo lo que falta. '
+                'No presenta ni recategoriza. Sólo aparecen los monotributistas con acceso ARCA verificado.')
+
+    def _lista_sql(self, actor: int) -> str:
+        return f'SELECT console.fn_recategorizacion_elegibles_telegram({int(actor)})::text;'
+
+    async def _abrir_lote(self, adapter, query, chat_id, key, user_id, nonce):
+        actor = FiscalScope._telegram_id(user_id)
+        try:
+            rows = await asyncio.to_thread(self._query, self._lista_sql(actor))
+            lista = rows[0] if len(rows) == 1 and isinstance(rows[0], list) else None
+            if lista is None:
+                raise ValueError('lista_no_verificada')
+            lote = Lote.desde_filas(nonce, [
+                {'id': e['id_contribuyente'], 'nombre': e['nombre'], 'cuit': e.get('cuit')} for e in lista])
+        except Exception:
+            await query.answer('No disponible')
+            await adapter._bot.send_message(chat_id=chat_id, text='No pude leer tus monotributistas en la base. No se consultó ARCA.')
+            return True
+        await query.answer()
+        if not lote.items:
+            await adapter._bot.send_message(chat_id=chat_id, text=MOTIVOS['sin_elegibles'] + ' No se consultó ARCA.',
+                                            reply_markup=self._back())
+            return True
+        self.states[key] = State(user_id, nonce, 'lote', 'lote', lote=lote)
+        await adapter._bot.send_message(chat_id=chat_id, text=lote.texto(self._lote_titulo()),
+                                        reply_markup=lote.teclado(self.callback_prefix, cartera=self.cartera_en_selector))
+        return True
+
+    @staticmethod
+    def _vigente(state, nonce, etapa) -> bool:
+        return (state is not None and state.stage == etapa and state.nonce == nonce
+                and time.monotonic() - state.created_at <= _STATE_TTL_SECONDS)
+
+    @staticmethod
+    def _elegidos(state) -> list[dict[str, Any]]:
+        return [state.contributor] if state.modo == 'uno' else state.lote.elegidos
+
+    async def _pedir_vuelta(self, adapter, chat_id, state, modo):
+        state.stage, state.modo, state.offer = 'vuelta', modo, None
+        state.nonce = secrets.token_hex(5)
+        state.created_at = time.monotonic()
+        elegidos = self._elegidos(state)
+        nombres = ', '.join(i['nombre'] for i in elegidos[:5]) + (' y otros' if len(elegidos) > 5 else '')
+        quien = f'{len(elegidos)} contribuyente{"s" if len(elegidos) != 1 else ""}: {nombres}.'
+        filas = [[InlineKeyboardButton(texto, callback_data=f'rm:v:{state.nonce}:{valor}')] for valor, texto in vueltas_cerradas()]
+        filas.append([InlineKeyboardButton(menu_label('✕', 'Cancelar'), callback_data=f'rm:cancel:{state.nonce}')])
+        await adapter._bot.send_message(chat_id=chat_id, text=f'{quien}\nElegí la recategorización.',
+                                        reply_markup=InlineKeyboardMarkup(filas))
+        return True
+
+    async def _chosen_contributor(self, adapter, chat_id, state, item):
+        # «Un contribuyente» (botón anterior rm:uno): mismo buscador común; la base revalida que sea monotributista.
+        state.contributor = item
+        await self._pedir_vuelta(adapter, chat_id, state, 'uno')
+
+    async def _encolar_vuelta(self, adapter, query, chat_id, key, state, vuelta):
+        self.states.pop(key, None)   # antes del primer await: dos toques no encolan dos veces
+        await query.answer('Encolando')
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        actor = FiscalScope._telegram_id(state.user_id)
+        elegidos = [int(i['id']) for i in self._elegidos(state)]
+        seleccion = 'uno' if len(elegidos) == 1 else 'seleccion'
+        ids = f"ARRAY[{','.join(map(str, elegidos))}]::bigint[]"
+        try:
+            rows = await asyncio.to_thread(self._write, f"SELECT console.fn_recategorizacion_encolar_telegram({actor},"
+                                                        f"'{vuelta}','{seleccion}',{ids})::text;")
+            fila = rows[0] if len(rows) == 1 and isinstance(rows[0], dict) else {}
+        except Exception:
+            fila = {}
+        if fila.get('estado') not in ('ok', 'existente'):
+            texto = MOTIVOS.get(fila.get('motivo'), 'No pude registrar el pedido. Revisá Operaciones antes de volver a pedirlo.')
+            await adapter._bot.send_message(chat_id=chat_id, text=f'{texto} No se consultó ARCA.', reply_markup=self._back())
+            return True
+        pedido = int(fila['id_pedido'])
+        previo = ' Ya estaba en curso: seguís ese pedido.' if fila['estado'] == 'existente' else ''
+        enviado = await adapter._bot.send_message(chat_id=chat_id, reply_markup=_cancelar_pedido(pedido),
+                                                  text=f'{TITULO} · {vuelta} · Pedido #{pedido} en espera.{previo}')
+        try:
+            await asyncio.to_thread(_operar, self, actor, pedido, 'mensaje', {'id': int(enviado.message_id)})
+        except Exception:
+            log.warning('Recategorización sin mensaje vinculado, pedido=%s', pedido)
+        return True
+
+    async def callback(self, adapter, query, data: str, chat_id: Any, thread_id: Any, user_id: str) -> bool:
+        if str(chat_id) != str(user_id):
+            await query.answer('La recategorización se pide en el chat privado con el bot.')
+            return True
+        partes = data.split(':')
+        key = self._key(chat_id, thread_id, user_id)
+        state = self.states.get(key)
+        if len(partes) == 3 and partes[1] == 'c' and partes[2].isdigit():
+            try:
+                fila = await asyncio.to_thread(_operar, self, FiscalScope._telegram_id(user_id), int(partes[2]), 'cancelar')
+            except Exception:
+                fila = None
+            await query.answer('Solicité cancelar el pedido.' if fila and fila.get('estado') == 'ok'
+                               else 'El pedido ya terminó o no está disponible.')
+            return True
+        if len(partes) == 3 and partes[1] == 'lc':
+            if not self._vigente(state, partes[2], 'lote'):
+                await query.answer('Esa lista ya no está vigente. Volvé a empezar desde el menú.')
+                return True
+            if not state.lote.elegidos:
+                await query.answer(PICK_AT_LEAST_ONE)
+                return True
+            await query.answer()
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            return await self._pedir_vuelta(adapter, chat_id, state, 'lote')
+        if len(partes) == 4 and partes[1] == 'v':
+            if not self._vigente(state, partes[2], 'vuelta') or partes[3] not in dict(vueltas_cerradas()):
+                await query.answer('Esa elección ya no está vigente. Volvé a empezar desde el menú.')
+                return True
+            return await self._encolar_vuelta(adapter, query, chat_id, key, state, partes[3])
+        if len(partes) > 1 and partes[1] in ('stop', 'cc', 'cartera'):
+            await query.answer('Esa opción ya no está vigente. Volvé a empezar desde el menú.')
+            return True
+        return await super().callback(adapter, query, data, chat_id, thread_id, user_id)
+
+    async def text(self, adapter, msg) -> bool:
+        state = self.states.get(self._key(msg.chat_id, getattr(msg, 'message_thread_id', None), str(msg.from_user.id)))
+        if state is not None and state.stage == 'lote' and selection_command(msg.text) == 'listo':
+            if not state.lote.elegidos:
+                await msg.reply_text(PICK_AT_LEAST_ONE)
+                return True
+            return await self._pedir_vuelta(adapter, msg.chat_id, state, 'lote')
+        if state is not None and state.stage == 'vuelta':
+            await msg.reply_text('Elegí la recategorización con los botones del mensaje anterior, o «Cancelar». No se consultó ARCA.')
+            return True
+        return await super().text(adapter, msg)
+
+
+def _operar(flow, actor, pedido, accion, datos=None):
+    if accion not in OPERAR:
+        raise ValueError('accion_invalida')
+    rows = flow._write(f"SELECT console.fn_recategorizacion_telegram_operar({int(actor)},{int(pedido)},'{accion}',"
+                       f"{_literal(json.dumps(datos or {}, ensure_ascii=False))}::jsonb)::text;")
+    return rows[0] if rows and isinstance(rows[0], dict) else None
+
+
+async def actualizar(flow, adapter, actor, pedido):
+    """Avance en el mensaje del pedido y, al terminar, el papel por privado a quien lo pidió."""
+    async def operar(accion, datos=None):
+        return await asyncio.to_thread(_operar, flow, actor, pedido, accion, datos)
+
+    fila = await operar('estado')
+    if fila is None:
+        return
+    texto = f"{fila['titulo']} · Pedido #{pedido}\n{fila['progreso'] or 'En espera.'}"
+    if fila.get('mensaje_id'):
+        try:
+            await adapter._bot.edit_message_text(chat_id=actor, message_id=fila['mensaje_id'], text=texto[:4000],
+                                                 reply_markup=_cancelar_pedido(pedido) if fila['activo'] else None)
+        except BadRequest as exc:
+            if 'message is not modified' not in str(exc).lower() and fila['activo']:
+                raise
+        await operar('mostrado', {'progreso': fila['progreso']})
+    if fila['activo']:
+        return
+    reclamado = await operar('reclamar')
+    if not reclamado:
+        return
+    try:
+        pesados = 0
+        for archivo in reclamado['archivos']:
+            path = archivo_guardado(None, flow.clients_root, archivo['ruta'], archivo['sha256'])
+            vigente = await operar('estado')
+            # El alcance se revalida antes de cada archivo: si cambió, no se entrega.
+            if not vigente or archivo not in vigente['archivos']:
+                raise RuntimeError('alcance_entrega_cambio')
+            if path.stat().st_size > LIMITE_TELEGRAM:
+                pesados += 1
+                continue
+            enviado = await adapter.send_document(chat_id=str(actor), file_path=str(path), file_name=archivo['nombre'],
+                                                  caption=texto[:1000])
+            if not enviado.success:
+                raise RuntimeError('entrega_no_confirmada')
+        if pesados:
+            await adapter._bot.send_message(chat_id=actor, text=f'{pesados} papeles superan el límite de Telegram: están en el panel.')
+        if not reclamado['archivos'] and not fila.get('mensaje_id'):
+            await adapter._bot.send_message(chat_id=actor, text=texto[:4000])
+        await operar('enviada')
+    except Exception:
+        await operar('error')
+        raise
+
+
+async def entregas(flow, adapter):
+    """Seguidor de la cola, con su propia tarea: avance y entrega privada."""
+    while True:
+        try:
+            rows = await asyncio.to_thread(flow._write, 'SELECT row_to_json(x)::text FROM '
+                                                        'console.fn_recategorizacion_telegram_pendientes() x;')
+            for row in rows:
+                try:
+                    await actualizar(flow, adapter, int(row['actor']), int(row['pedido']))
+                except Exception as exc:
+                    log.warning('Recategorización sin actualización, clase=%s', type(exc).__name__)
+        except Exception as exc:
+            log.warning('Cola de recategorización no disponible, clase=%s', type(exc).__name__)
+        await asyncio.sleep(3)

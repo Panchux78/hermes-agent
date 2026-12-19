@@ -605,6 +605,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._provinciales_iibb_flows['pp'] = PrepararLoteFlow(
             query_connection=lookup_connection, write_connection=verification_connection)
         self._preparar_lote_entregas = PrepararLoteEntregas(self._provinciales_iibb_flows['pp'])
+        # #341: Recategorización de Monotributo usa el mismo selector de lote y el despacho por prefijo.
+        from plugins.platforms.telegram.recategorizacion_flow import RecategorizacionFlow
+        self._provinciales_iibb_flows['rm'] = RecategorizacionFlow(
+            query_connection=lookup_connection, write_connection=verification_connection)
         self._cruce_iva_flow = CruceIvaFlow()
         # #152: el cruce de varios meses de un cliente; el de a uno (cx:start) no cambia.
         self._cruce_iva_meses_flow = CruceIvaMesesFlow()
@@ -3475,6 +3479,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if deliveries is not None:
                 from plugins.platforms.telegram.execution_origin import programmed
                 self._restart_task_attr('_comarb_deducciones_task', programmed(deliveries.run(self),'comarb_entregas'))
+            recategorizacion = getattr(self, '_provinciales_iibb_flows', {}).get('rm')
+            if recategorizacion is not None:  # #341: avance y entrega privada del papel de trabajo
+                from plugins.platforms.telegram.execution_origin import programmed
+                from plugins.platforms.telegram.recategorizacion_flow import entregas as recategorizacion_entregas
+                self._restart_task_attr('_recategorizacion_task', programmed(recategorizacion_entregas(recategorizacion, self), 'recategorizacion_entregas'))
             preparar = getattr(self, '_preparar_lote_entregas', None)
             if preparar is not None:
                 from plugins.platforms.telegram.execution_origin import programmed
