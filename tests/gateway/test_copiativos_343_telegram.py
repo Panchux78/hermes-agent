@@ -166,7 +166,9 @@ def test_mensajes_conservan_casos_sin_libro_y_respetan_el_limite_de_telegram():
 
 def test_mensajes_conservan_cotejo_del_despacho_en_un_libro_extenso():
     caso = RESULTADO['casos'][1]
-    avisos = [f'Despacho {n} · Portal IVA / PDF: ' + '100,00 ' * 33 for n in range(3)]
+    comparacion = ('422: $ 1.234,50 / $ 1.234,50 · 424: -$ 12.345,01 / -$ 12.345,019 (difiere)'
+                   ' · 900: sin dato / $ 0,00 (sin cotejo)')
+    avisos = [f'Despacho {n} · Portal IVA / PDF: {comparacion}' for n in range(3)]
     fila = dict(caso['muestra'][0], contraparte='Á' * 70, comprobante='Despacho ' + 'X' * 80,
                 importe_ars='9007199254740993.10', condicion_iva='A' * 130)
     mensajes = _mensajes(dict(estado='completa', casos=[dict(caso, muestra=[fila] * 12, avisos_despachos=avisos)]))
