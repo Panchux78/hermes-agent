@@ -164,6 +164,16 @@ def test_mensajes_conservan_casos_sin_libro_y_respetan_el_limite_de_telegram():
     assert sum(m.count('No pudimos verificar la última presentación.') for m in mensajes) == 120
 
 
+def test_mensajes_conservan_cotejo_del_despacho_en_un_libro_extenso():
+    caso = RESULTADO['casos'][1]
+    avisos = [f'Despacho {n} · Portal IVA / PDF: ' + '100,00 ' * 33 for n in range(3)]
+    fila = dict(caso['muestra'][0], contraparte='Á' * 70, comprobante='Despacho ' + 'X' * 80,
+                importe_ars='9007199254740993.10', condicion_iva='A' * 130)
+    mensajes = _mensajes(dict(estado='completa', casos=[dict(caso, muestra=[fila] * 12, avisos_despachos=avisos)]))
+    assert all(0 < len(m.encode('utf-16-le')) <= 7200 for m in mensajes)
+    assert all('\n'.join(mensajes).count(aviso) == 1 for aviso in avisos)
+
+
 @pytest.mark.parametrize('origen', ['https://127.0.0.1:8000', 'http://192.0.2.10:8000', 'http://127.0.0.1:8000/otra'])
 def test_transporte_no_envia_boleto_fuera_de_ruta(origen):
     with pytest.raises(ValueError, match='origen_copiativos_invalido'):

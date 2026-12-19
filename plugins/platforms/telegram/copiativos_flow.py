@@ -286,6 +286,7 @@ def _detalle(caso):
     lineas = [titulo, f"{caso['cantidad']} comprobantes · Presentación {caso['secuencia']}."]
     if caso.get('condiciones_pendientes'):
         lineas.append(f"{caso['condiciones_pendientes']} condiciones de IVA pendientes.")
+    lineas.extend(caso.get('avisos_despachos') or [])
     if caso.get('encabezado'):
         faltantes = sum(not dato.get('valor') for dato in caso['encabezado'].values())
         if faltantes:
@@ -323,5 +324,14 @@ def _mensajes(resultado):
         if len('\n\n'.join((*partes, detalle)).encode('utf-16-le')) > 7200:
             bloques.append('\n\n'.join(partes))
             partes = []
-        partes.append(detalle)
+        if len(detalle.encode('utf-16-le')) <= 7200:
+            partes.append(detalle)
+            continue
+        lineas = []
+        for linea in detalle.splitlines():
+            if len('\n'.join((*lineas, linea)).encode('utf-16-le')) > 7200:
+                bloques.append('\n'.join(lineas))
+                lineas = []
+            lineas.append(linea)
+        partes.append('\n'.join(lineas))
     return (*bloques, '\n\n'.join(partes))
