@@ -177,16 +177,20 @@ def _entrega(tmp_path, monkeypatch, archivos, envios, cierre='enviada', vistas=N
 
     def write(sql):
         accion = _accion(sql)
+        if accion in ('parte', 'cerrar'):        # cada parte y el cierre llevan el número del reclamo vigente
+            assert _datos(sql).pop('intento') == 4
         if accion == 'parte' and _datos(sql)['resultado'] == 'saliendo':
             acciones.append('saliendo')          # intención anotada antes de cada envío
             return [{'ok': True}]
         acciones.append(accion)
         if accion == 'parte':
-            partes.append(_datos(sql))
+            partes.append({k: v for k, v in _datos(sql).items() if k != 'intento'})
         if accion == 'cerrar':
             return [{'ok': True, 'entrega': cierre, 'reintento': cierre == 'pendiente'}]
-        if accion in ('estado', 'reclamar'):
-            return [next(vistas) if vistas is not None and accion == 'estado' and acciones.count('estado') > 1 else estado]
+        if accion == 'reclamar':
+            return [{**estado, 'intento': 4}]
+        if accion == 'estado':
+            return [next(vistas) if vistas is not None and acciones.count('estado') > 1 else estado]
         return [{'ok': True}]
     flow = NS(clients_root=tmp_path, _write=Mock(side_effect=write))
     ad = _adapter()
@@ -377,3 +381,67 @@ def test_sin_intencion_anotada_no_se_envia(monkeypatch, tmp_path):
     flow, ad = NS(clients_root=tmp_path, _write=write), _adapter()
     asyncio.run(rf.actualizar(flow, ad, 100, 7))
     ad.send_document.assert_not_awaited()
+
+
+def _seguidor(tmp_path, monkeypatch, responder):
+    """Doble de la base que reclama con el número 2; ``responder(accion, datos)`` decide parte y cierre."""
+    papel = tmp_path / 'p.xlsx'
+    papel.write_bytes(b'x')
+    monkeypatch.setattr(rf, 'archivo_guardado', lambda *_: papel)
+    estado = {'titulo': 'R', 'progreso': 'Listo.', 'mensaje_id': 900, 'activo': False, 'cancelable': False,
+              'archivos': [_parte(1), _parte(2)]}
+    vistos = []
+
+    def write(sql):
+        accion = _accion(sql)
+        datos = _datos(sql) if accion in ('parte', 'cerrar') else {}
+        vistos.append((accion, datos.get('resultado'), datos.get('intento')))
+        if accion == 'reclamar':
+            return [{**estado, 'intento': 2}]
+        if accion == 'estado':
+            return [estado]
+        if accion in ('parte', 'cerrar'):
+            return [responder(accion, datos)]
+        return [{'ok': True}]
+    flow, ad = NS(clients_root=tmp_path, _write=write), _adapter()
+    ad.send_document = AsyncMock(return_value=NS(success=True))
+    asyncio.run(rf.actualizar(flow, ad, 100, 7))
+    return vistos, ad
+
+
+def test_seguidor_vencido_no_autoriza_envio_ni_cierra_ni_avisa(monkeypatch, tmp_path):
+    """Dictamen 3702: otro seguidor retomó la entrega; la base rechaza la reserva de éste."""
+    vistos, ad = _seguidor(tmp_path, monkeypatch, lambda a, d: {'ok': False, 'reclamo': 'vencido'})
+    ad.send_document.assert_not_awaited()
+    assert ('parte', 'saliendo', 2) in vistos and not any(a == 'cerrar' for a, *_ in vistos)
+    assert ad.enviados == []
+
+
+def test_vencido_al_anotar_el_resultado_no_sigue_ni_cierra(monkeypatch, tmp_path):
+    """La primera parte salió con el reclamo vigente; al anotar el resultado otro ya lo había retomado (y la dio
+    por incierta): éste no manda la segunda, no cierra y no avisa."""
+    def responder(accion, datos):
+        return {'ok': True} if datos.get('resultado') == 'saliendo' else {'ok': False, 'reclamo': 'vencido'}
+    vistos, ad = _seguidor(tmp_path, monkeypatch, responder)
+    assert ad.send_document.await_count == 1
+    assert [v for v in vistos if v[0] == 'parte'] == [('parte', 'saliendo', 2), ('parte', 'enviada', 2)]
+    assert not any(a == 'cerrar' for a, *_ in vistos) and ad.enviados == []
+
+
+def test_cierre_rechazado_por_reclamo_vencido_no_avisa(monkeypatch, tmp_path):
+    vistos, ad = _seguidor(tmp_path, monkeypatch,
+                           lambda a, d: {'ok': False, 'reclamo': 'vencido'} if a == 'cerrar' else {'ok': True})
+    assert ad.send_document.await_count == 2 and ('cerrar', None, 2) in vistos and ad.enviados == []
+
+
+@pytest.mark.parametrize('inciertas,texto', [(0, 'no pude entregarte el papel por Telegram'),
+                                             (1, 'no pude confirmar si uno llegó'),
+                                             (2, 'no pude confirmar si alguno llegó')])
+def test_agotado_avisa_las_partes_dudosas(monkeypatch, tmp_path, inciertas, texto):
+    estado = {'estado': 'listo', 'progreso': 'Listo.', 'titulo': 'R', 'mensaje_id': 900, 'archivos': [], 'activo': False}
+    flow = NS(clients_root=tmp_path, _write=Mock(side_effect=lambda s: [estado] if _accion(s) == 'estado'
+              else [{'ok': False, 'entrega': 'error', 'inciertas': inciertas}] if _accion(s) == 'reclamar' else [{'ok': True}]))
+    ad = _adapter()
+    asyncio.run(rf.actualizar(flow, ad, 100, 7))
+    ad.send_document.assert_not_awaited()
+    assert texto in ad.enviados[-1][1] and rf.RUTA_PANEL in ad.enviados[-1][1]

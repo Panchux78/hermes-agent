@@ -229,7 +229,15 @@ def _resultado_envio(enviado) -> str:
     return 'enviada' if getattr(enviado, 'success', False) else 'rechazada'
 
 
-def _aviso(pedido: int, entrega: str, partes: int) -> str | None:
+def _vencido(respuesta) -> bool:
+    """Otro seguidor retomó la entrega (dictamen 3702): éste no envía, no cierra y no avisa."""
+    return isinstance(respuesta, dict) and respuesta.get('reclamo') == 'vencido'
+
+
+def _aviso(pedido: int, entrega: str, partes: int, inciertas: int = 0) -> str | None:
+    if entrega == 'error' and inciertas:
+        return (f'Pedido #{pedido}: no pude entregarte todos los papeles por Telegram y no pude confirmar si '
+                f'{"alguno llegó" if inciertas > 1 else "uno llegó"}. Están en {RUTA_PANEL} (pedido #{pedido}).')
     if entrega == 'incierta':
         return (f'Pedido #{pedido}: no pude confirmar que te llegaron todos los papeles. Si falta alguno, '
                 f'está en {RUTA_PANEL} (pedido #{pedido}).')
@@ -265,8 +273,13 @@ async def actualizar(flow, adapter, actor, pedido):
     if not reclamado:
         return
     if reclamado.get('entrega') == 'error':          # agotó los intentos: aviso y fin
-        await adapter._bot.send_message(chat_id=actor, text=_aviso(pedido, 'error', 1))
+        await adapter._bot.send_message(chat_id=actor, text=_aviso(pedido, 'error', 1, int(reclamado.get('inciertas') or 0)))
         return
+    # Las partes y el cierre llevan el número de este reclamo: si otro seguidor lo retomó, la base los rechaza.
+    intento = reclamado.get('intento')
+
+    async def parte(archivo, resultado):
+        return await operar('parte', {'archivo': archivo, 'resultado': resultado, 'intento': intento})
     pesados = 0
     for archivo in reclamado['archivos']:
         if archivo['entrega'] in ('enviada', 'incierta', 'en_panel'):
@@ -280,27 +293,35 @@ async def actualizar(flow, adapter, actor, pedido):
             path = archivo_guardado(None, flow.clients_root, archivo['ruta'], archivo['sha256'])
         except Exception as exc:
             log.warning('Recategorización: papel no disponible, pedido=%s clase=%s', pedido, type(exc).__name__)
-            await operar('parte', {'archivo': archivo['nombre'], 'resultado': 'rechazada'})
+            if _vencido(await parte(archivo['nombre'], 'rechazada')):
+                return
             continue
         if path.stat().st_size > LIMITE_TELEGRAM:
             pesados += 1
-            await operar('parte', {'archivo': archivo['nombre'], 'resultado': 'en_panel'})
+            if _vencido(await parte(archivo['nombre'], 'en_panel')):
+                return
             continue
         titulo = texto if archivo.get('partes', 1) == 1 else f"{texto}\nParte {archivo['parte']} de {archivo['partes']}"
         # Intención anotada antes de mandar (dictamen 3652): si el proceso se corta entre el envío y el registro del
         # resultado, la base la toma como incierta al reclamar y no la reenvía. Sin la anotación, no sale.
-        if not await operar('parte', {'archivo': archivo['nombre'], 'resultado': 'saliendo'}):
+        autorizada = await parte(archivo['nombre'], 'saliendo')
+        if _vencido(autorizada):
+            return
+        if not autorizada:
             continue
         try:
             resultado = _resultado_envio(await adapter.send_document(
                 chat_id=str(actor), file_path=str(path), file_name=archivo['nombre'], caption=titulo[:1000]))
         except Exception as exc:
             resultado = 'incierta' if request_may_have_delivered(exc) else 'rechazada'
-        await operar('parte', {'archivo': archivo['nombre'], 'resultado': resultado})
+        if _vencido(await parte(archivo['nombre'], resultado)):
+            return                                    # la base ya la dio por incierta al retomar
     if pesados:
         await adapter._bot.send_message(chat_id=actor, text=f'Pedido #{pedido}: {pesados} papel{"es superan" if pesados > 1 else " supera"} '
                                                             f'el límite de Telegram: está{"n" if pesados > 1 else ""} en {RUTA_PANEL}.')
-    cierre = await operar('cerrar') or {}
+    cierre = await operar('cerrar', {'intento': intento})
+    if cierre is None or _vencido(cierre):
+        return
     if not reclamado['archivos'] and not fila.get('mensaje_id') and cierre.get('entrega') == 'enviada':
         await adapter._bot.send_message(chat_id=actor, text=texto[:4000])
     aviso = _aviso(pedido, cierre.get('entrega', 'error'), len(reclamado['archivos']))
