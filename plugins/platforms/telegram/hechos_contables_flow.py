@@ -203,7 +203,10 @@ class HechosContablesFlow:
             return
         state = self._activa(clave)
         partes = data.split(':')
-        if len(partes) < 3 or state is None or partes[2] != state.nonce:
+        if state is None or len(partes) < 3:
+            await query.answer('Esta selección venció. Volvé a abrir Hechos contables.')
+            return
+        if partes[2] != state.nonce:
             await query.answer('Este botón ya no está vigente. Usá la selección actual.')
             return
         accion = partes[1]
