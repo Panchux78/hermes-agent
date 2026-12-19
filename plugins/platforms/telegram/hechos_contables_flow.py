@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from .contributor_selector import ACCIONES, Lote, selection_command
+from .contributor_selector import ACCIONES, POR_PAGINA, Lote, selection_command
 from .fiscal_scope import AccountNotLinked, FiscalScope, _literal
 from .period_input import parse_period
 
@@ -95,6 +95,11 @@ class HechosContablesFlow:
             for texto, accion in (*filas, ('✕  Cancelar', 'cancel'))
         ])
 
+    @staticmethod
+    def _teclado_lote(state):
+        state.nonce = state.lote.nonce = secrets.token_hex(6)
+        return state.lote.teclado(_PREFIJO)
+
     async def _abrir(self, adapter, query, clave, chat):
         if self._activa(clave) and self.states[clave].stage == 'consultando':
             await query.answer('La consulta está en curso.')
@@ -128,7 +133,7 @@ class HechosContablesFlow:
             await self._enviar(adapter, chat, aviso)
             return
         state.lote, state.stage = lote, 'lote'
-        await self._enviar(adapter, chat, lote.texto(_TITULO), lote.teclado(_PREFIJO))
+        await self._enviar(adapter, chat, lote.texto(_TITULO), self._teclado_lote(state))
 
     async def _pedir_periodo(self, adapter, chat, state):
         state.stage = 'hechos_periodo'
@@ -159,7 +164,7 @@ class HechosContablesFlow:
                 await self._pedir_periodo(adapter, chat, state)
             else:
                 state.lote.filtrar(texto if selection_command(texto) != 'listo' else '')
-                await self._enviar(adapter, chat, state.lote.texto(_TITULO), state.lote.teclado(_PREFIJO))
+                await self._enviar(adapter, chat, state.lote.texto(_TITULO), self._teclado_lote(state))
         elif state.stage == 'hechos_periodo':
             try:
                 periodo = parse_period(texto, 'hechos-contables')
@@ -199,18 +204,26 @@ class HechosContablesFlow:
         state = self._activa(clave)
         partes = data.split(':')
         if len(partes) < 3 or state is None or partes[2] != state.nonce:
-            await query.answer('Esta selección venció. Volvé a abrir Hechos contables.')
+            await query.answer('Este botón ya no está vigente. Usá la selección actual.')
             return
         accion = partes[1]
         if accion == 'cancel' and state.stage != 'consultando':
             self.states.pop(clave)
             await query.answer('Consulta cancelada.')
         elif state.stage == 'lote' and accion in ACCIONES:
-            estado = state.lote.accion(ACCIONES[accion], partes[3] if len(partes) == 4 else None)
+            item = partes[3] if len(partes) == 4 else None
+            if accion in {'lt', 'lu'}:
+                inicio = state.lote.pagina * POR_PAGINA
+                ofrecidos = state.lote.visibles[inicio:inicio + POR_PAGINA]
+                if item not in {str(fila['id']) for fila in ofrecidos if fila['elegible']}:
+                    await query.answer('Ese contribuyente no está en la selección ofrecida.')
+                    return
+            estado = state.lote.accion(ACCIONES[accion], item)
+            teclado = self._teclado_lote(state)
             await query.answer(estado or '')
             from telegram.error import BadRequest
             try:
-                await query.edit_message_text(state.lote.texto(_TITULO), reply_markup=state.lote.teclado(_PREFIJO))
+                await query.edit_message_text(state.lote.texto(_TITULO), reply_markup=teclado)
             except BadRequest as exc:
                 if 'message is not modified' not in str(exc).lower():
                     raise
