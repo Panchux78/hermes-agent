@@ -3108,6 +3108,78 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if claim is not None:
             claim.accepted = True
 
+    def router_pdf_ingress_status(self) -> dict:
+        app = self._app
+        updater = getattr(app, "updater", None)
+        batch = self._batch_pdf_xlsx_flow
+        return {
+            "paused": bool(getattr(self, "_router_pdf_paused", False)),
+            "polling": bool(updater and updater.running),
+            "generation": int(getattr(self, "_polling_generation", 0)),
+            "inflight_updates": len(self._inflight_update_ids),
+            "pending_requests": len(batch.requests) + len(self._pdf_xlsx_flow.requests),
+            "operations": len(batch.operations),
+            "processes": len(batch.processes),
+        }
+
+    async def pause_router_pdf_ingress(self, *, timeout: float = 30.0) -> dict:
+        """Stop Telegram intake and prove no PDF work remains before changing its router."""
+        if self._webhook_mode:
+            raise RuntimeError("router_pdf_webhook_pause_not_accredited")
+        lock = getattr(self, "_router_pdf_control_lock", None)
+        if lock is None:
+            lock = self._router_pdf_control_lock = asyncio.Lock()
+        async with lock:
+            self._router_pdf_paused = True
+            try:
+                self._polling_teardown_started = True
+                self._polling_progress_accepting = False
+                await self._cancel_task_attr("_polling_error_task", "router pause error-task cancel")
+                await self._cancel_task_attr("_polling_progress_verifier_task", "router pause verifier cancel")
+                app = self._app
+                updater = getattr(app, "updater", None)
+                if updater and updater.running:
+                    # The normal read-receipt confirms what was already fetched. A fresh adapter
+                    # must not receive those updates again after the router restart.
+                    await _await_with_thread_deadline(updater.stop(), timeout=_UPDATER_STOP_TIMEOUT)
+                deadline = time.monotonic() + timeout
+                while self._inflight_update_ids and time.monotonic() < deadline:
+                    await asyncio.sleep(0.05)
+                status = self.router_pdf_ingress_status()
+                if (status["polling"] or status["inflight_updates"] or status["pending_requests"]
+                        or status["operations"] or status["processes"]):
+                    raise RuntimeError("router_pdf_pending_work")
+                return status
+            except BaseException as error:
+                try:
+                    await self._resume_router_pdf_ingress_unlocked()
+                except BaseException as resume_error:
+                    raise RuntimeError("router_pdf_resume_failed") from resume_error
+                raise error
+
+    async def _resume_router_pdf_ingress_unlocked(self) -> dict:
+        if not getattr(self, "_router_pdf_paused", False):
+            return self.router_pdf_ingress_status()
+        app = self._app
+        try:
+            self._polling_teardown_started = False
+            await self._start_polling_once(
+                app, drop_pending_updates=False,
+                error_callback=self._polling_error_callback_ref)
+        except BaseException:
+            self._polling_teardown_started = True
+            raise
+        self._router_pdf_paused = False
+        return self.router_pdf_ingress_status()
+
+    async def resume_router_pdf_ingress(self) -> dict:
+        """Resume the same adapter without dropping updates queued while intake was closed."""
+        lock = getattr(self, "_router_pdf_control_lock", None)
+        if lock is None:
+            lock = self._router_pdf_control_lock = asyncio.Lock()
+        async with lock:
+            return await self._resume_router_pdf_ingress_unlocked()
+
     def _fail_update_preparation(self) -> None:
         """A caught preparation error is not a successful no-op or an auth refusal."""
         admission = getattr(self, "_update_admission", None)

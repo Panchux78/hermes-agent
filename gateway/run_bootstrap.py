@@ -283,7 +283,7 @@ async def _start_gateway_start_control_socket(runner):
         # a truthful liveness/identity query for updater and fleet consumers. Returns None on failure and
         # start_gateway aborts startup: the listener mints every local client's attach ticket, so a
         # gateway without it can serve no local session. See #92091.
-        from gateway.control_socket import GatewayControlServer, build_identify_payload
+        from gateway.control_socket import GatewayControlServer, build_identify_payload, router_pdf_ingress_verb
         from gateway.run_profile_reconcile import (
             migrate_profile_identity_verb, purge_profile_identity_verb,
             unserve_profile_verb, serve_profile_verb,
@@ -369,6 +369,7 @@ async def _start_gateway_start_control_socket(runner):
                            "purge-profile-identity": purge_profile_identity_verb(runner),
                            # `hermes gateway stop/restart` refuse while this names live work.
                            "active-work": active_work_verb(runner, _main_loop),
+                           "router-pdf-ingress": router_pdf_ingress_verb(runner, _main_loop),
                            # A plugin installed/enabled by another process loads now and re-wires the
                            # live adapters' handlers (#87770); tools/prompt still wait for the next session.
                            "reload-plugins": reload_plugins_verb(runner, _main_loop),
