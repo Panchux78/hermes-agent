@@ -619,3 +619,147 @@ def test_conversion_failure_closes_run_as_failed(monkeypatch, tmp_path):
         assert finish.await_args.kwargs["reason_text"] == "El documento no corresponde todavía a un emisor reconocido."
 
     asyncio.run(scenario())
+
+
+
+def test_multicount_pdf_delivers_each_excel_and_warns_about_balance(monkeypatch, tmp_path):
+    async def scenario():
+        flow = PdfXlsxFlow(project_dir=tmp_path)
+        flow.router_project_dir = tmp_path
+        monkeypatch.setattr(flow, "_history_start", AsyncMock(return_value={"id_corrida": 70, "id_item": 80}))
+        attach = AsyncMock()
+        finish = AsyncMock()
+        monkeypatch.setattr(flow, "_history_attach", attach)
+        monkeypatch.setattr(flow, "_history_finish", finish)
+        first = tmp_path / "cuenta-ars.xlsx"
+        second = tmp_path / "cuenta-usd.xlsx"
+        first.write_bytes(b"ars")
+        second.write_bytes(b"usd")
+        outputs = [
+            {"output_path": str(first), "output_relative_to_clientes": "legajo/cuenta-ars.xlsx",
+             "id_contribuyente": 4, "periodo": "2026-08", "rows_ok": 2, "moneda": "ARS"},
+            {"output_path": str(second), "output_relative_to_clientes": "legajo/cuenta-usd.xlsx",
+             "id_contribuyente": 4, "periodo": "2026-08", "rows_ok": 0, "moneda": "USD", "conversion_incomplete": True},
+        ]
+        monkeypatch.setattr(flow, "_convert", AsyncMock(return_value=(first, {"status": "CONVERTED", "outputs": outputs})))
+        cruce = MagicMock()
+        cruce.register_offer.side_effect = lambda **kwargs: {"ruta": kwargs["ruta_relativa"]}
+        adapter = SimpleNamespace(
+            _bot=SimpleNamespace(send_message=AsyncMock()),
+            send_document=AsyncMock(return_value=SimpleNamespace(success=True)),
+            _cruce_iva_flow=cruce,
+        )
+        query = SimpleNamespace(answer=AsyncMock())
+        message = SimpleNamespace(
+            chat_id=123,
+            message_thread_id=None,
+            from_user=SimpleNamespace(id=99),
+            document=SimpleNamespace(file_name="multi.pdf", mime_type="application/pdf", file_size=10),
+        )
+        await flow.callback(adapter, query, "px:start", 123, None, "99")
+
+        assert await flow.document(adapter, message) is True
+
+        assert adapter.send_document.await_count == 2
+        paths = [call.kwargs["file_path"] for call in adapter.send_document.await_args_list]
+        assert paths == [str(first), str(second)]
+        assert "no coincide con el saldo final" in adapter.send_document.await_args_list[1].kwargs["caption"]
+        assert [call.args[1].name for call in attach.await_args_list] == [first.name, second.name]
+        assert [call.args[2]["output_relative_to_clientes"] for call in attach.await_args_list] == [
+            "legajo/cuenta-ars.xlsx", "legajo/cuenta-usd.xlsx",
+        ]
+        assert finish.await_args.kwargs["state"] == "incompleto"
+        assert finish.await_args.kwargs["result"]["rows_ok"] == 2
+        assert [call.kwargs["ruta_relativa"] for call in cruce.register_offer.call_args_list] == [
+            "legajo/cuenta-ars.xlsx", "legajo/cuenta-usd.xlsx",
+        ]
+        texts = [call.kwargs["text"] for call in adapter._bot.send_message.await_args_list]
+        assert "Se entregaron 2 Excel." in texts
+        assert f"Cruce IVA para {first.name}:" in texts
+        assert f"Cruce IVA para {second.name}:" in texts
+
+    asyncio.run(scenario())
+
+
+def test_multicount_partial_delivery_is_not_reported_as_total_failure(monkeypatch, tmp_path):
+    async def scenario():
+        flow = PdfXlsxFlow(project_dir=tmp_path)
+        flow.router_project_dir = tmp_path
+        monkeypatch.setattr(flow, "_history_start", AsyncMock(return_value={"id_corrida": 70, "id_item": 80}))
+        monkeypatch.setattr(flow, "_history_attach", AsyncMock())
+        finish = AsyncMock()
+        monkeypatch.setattr(flow, "_history_finish", finish)
+        first = tmp_path / "cuenta-ars.xlsx"
+        second = tmp_path / "cuenta-usd.xlsx"
+        first.write_bytes(b"ars")
+        second.write_bytes(b"usd")
+        outputs = [
+            {"output_path": str(first), "output_relative_to_clientes": "legajo/cuenta-ars.xlsx",
+             "id_contribuyente": 4, "periodo": "2026-08", "rows_ok": 12},
+            {"output_path": str(second), "output_relative_to_clientes": "legajo/cuenta-usd.xlsx",
+             "id_contribuyente": 4, "periodo": "2026-08", "rows_ok": 3},
+        ]
+        monkeypatch.setattr(flow, "_convert", AsyncMock(return_value=(first, {"status": "CONVERTED", "outputs": outputs})))
+        cruce = MagicMock()
+        cruce.register_offer.return_value = {"offer": True}
+        adapter = SimpleNamespace(
+            _bot=SimpleNamespace(send_message=AsyncMock()),
+            send_document=AsyncMock(side_effect=[SimpleNamespace(success=True), SimpleNamespace(success=False)]),
+            _cruce_iva_flow=cruce,
+        )
+        query = SimpleNamespace(answer=AsyncMock())
+        message = SimpleNamespace(
+            chat_id=123, message_thread_id=None, from_user=SimpleNamespace(id=99),
+            document=SimpleNamespace(file_name="multi.pdf", mime_type="application/pdf", file_size=10),
+        )
+        await flow.callback(adapter, query, "px:start", 123, None, "99")
+
+        assert await flow.document(adapter, message) is True
+
+        assert adapter.send_document.await_count == 2
+        assert finish.await_args.kwargs["state"] == "incompleto"
+        assert finish.await_args.kwargs["reason_code"] == "entrega_parcial"
+        assert "1 de 2 Excel" in finish.await_args.kwargs["reason_text"]
+        result = finish.await_args.kwargs["result"]
+        assert result["rows_ok"] == 12
+        assert result["delivered_rows_ok"] == 12
+        assert result["generated_rows_ok"] == 15
+        assert result["delivered_file_count"] == 1
+        assert result["generated_file_count"] == 2
+        assert cruce.register_offer.call_count == 1
+        assert cruce.register_offer.call_args.kwargs["ruta_relativa"] == "legajo/cuenta-ars.xlsx"
+        texts = [call.kwargs["text"] for call in adapter._bot.send_message.await_args_list]
+        assert "Se entregaron 1 de 2 Excel. Telegram no confirmó los pendientes; la entrega quedó parcial." in texts
+        assert "Ocurrió un error técnico al convertir o entregar el Excel." not in texts
+
+    asyncio.run(scenario())
+
+
+def test_router_rejects_a_partial_output_without_raising_key_error(monkeypatch, tmp_path):
+    async def scenario():
+        flow = PdfXlsxFlow(project_dir=tmp_path)
+        staging = tmp_path / "pdf-xlsx-inputs" / "run-partial"
+        staging.mkdir(parents=True)
+        source = staging / "documento.pdf"
+        source.write_bytes(b"%PDF")
+        output = tmp_path / "valida.xlsx"
+        output.write_bytes(b"xlsx")
+        result = {
+            "status": "CONVERTED",
+            "outputs": [
+                {"status": "CONVERTED", "output_path": str(output)},
+                {"status": "BLOCKED", "reason": "ACCOUNT_BLOCKED"},
+            ],
+            "reception_preserved": True,
+        }
+        monkeypatch.setattr(flow, "_router_command", lambda *_: ["router"])
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=_router_process(result)))
+
+        with pytest.raises(ConversionFailure) as error:
+            await flow._convert_with_router(source, tmp_path, "run-partial", None)
+
+        assert error.value.status == "BLOCKED"
+        assert error.value.reason == "ROUTER_ACCOUNT_BLOCKED"
+        assert source.exists()
+
+    asyncio.run(scenario())
