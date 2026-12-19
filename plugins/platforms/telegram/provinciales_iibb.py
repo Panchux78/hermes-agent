@@ -25,7 +25,7 @@ def teclado_pagina(page,button_factory):
 
 
 def organismo_prefijo(prefix):
-    return {'cd':'COMARB','ar':'AGIP','pp':'ARCA',**{v[2]:v[0] for v in PROVINCIAS.values()}}[prefix]
+    return {'cd':'COMARB','ar':'AGIP','pp':'ARCA','rm':'ARCA',**{v[2]:v[0] for v in PROVINCIAS.values()}}[prefix]
 
 
 class ProvincialDeduccionesFlow(ComarbDeduccionesFlow):

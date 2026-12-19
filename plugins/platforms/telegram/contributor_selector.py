@@ -181,6 +181,9 @@ class Lote:
     pagina: int = 0
     coincidencias_alias: set[int] = field(default_factory=set)
     maximo: int = MAXIMO
+    # «Marcar todos» sin filtro y sin desmarcar después: quien llama puede pedir «toda la cartera» aunque el
+    # tope de la corrida haya dejado marcados menos (#341, dictamen 3652).
+    todos: bool = False
 
     @classmethod
     def desde_filas(cls, nonce: str, rows: list[Any], maximo: int = MAXIMO) -> 'Lote':
@@ -231,6 +234,7 @@ class Lote:
             cid = int(valor)
             if accion == 'u':
                 self.marcados.discard(cid)
+                self.todos = False
             elif cid in self.marcados:
                 return "Ese contribuyente ya estaba en la selección."
             elif len(self.marcados) >= self.maximo:
@@ -240,6 +244,7 @@ class Lote:
         elif accion == 'p' and valor and valor.isdigit():
             self.pagina = min(max(int(valor), 0), self.paginas - 1)
         elif accion == 'a':
+            self.todos = self.todos or not self.filtro
             nuevos = [i['id'] for i in self.seleccionables if i['id'] not in self.marcados]
             espacio = self.maximo - len(self.marcados)
             self.marcados.update(nuevos[:espacio])
@@ -247,7 +252,9 @@ class Lote:
                 return f'Marqué {espacio}: hasta {self.maximo} clientes por corrida.'
         elif accion == 'n':
             self.marcados -= {i['id'] for i in self.visibles}
+            self.todos = False
         elif accion == 'm':
+            self.todos = False
             mios = [i['id'] for i in self.elegibles if i['asignado']]
             self.marcados = set(mios[:self.maximo])
         elif accion == 'f':

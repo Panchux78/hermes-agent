@@ -27,6 +27,7 @@ ARCA_PREPARAR = (
     ('🚢', 'Despachos de importación', 'om:panel_despachos'),
     ('📝', 'Borrador IVA e IIBB', 'pa:uno'),
     ('📄', 'Facturación electrónica', 'fe:start'),
+    ('📈', 'Recategorización de Monotributo', 'rm:lote'),  # #341
 )
 # página -> (página anterior, botones). «main» suma Administración y Ayuda según quién mira.
 MENU_PAGINAS = {
@@ -118,6 +119,8 @@ MENU_ALIGNMENT_PADDING = {
     ("arca_preparar", "Despachos de importación"): (5, 0),
     ("arca_preparar", "Borrador IVA e IIBB"): (8, 0),
     ("arca_preparar", "Facturación electrónica"): (6, 0),
+    # #341: estimación por largo contra «Despachos de importación»; falta la captura del cliente.
+    ("arca_preparar", "Recategorización de Monotributo"): (0, 0),
     ("vencimientos_formato", "Excel"): (14, 0),
     ("vencimientos_formato", "ICS para Google Calendar"): (0, 0),
     ("bancos", "Resumen bancario → Excel"): (7, 2),

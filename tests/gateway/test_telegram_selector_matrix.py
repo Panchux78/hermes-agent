@@ -28,6 +28,7 @@ from plugins.platforms.telegram.portal_iva_ddjj_carga_flow import DdjjCargaFlow
 from plugins.platforms.telegram.portal_iva_flow import PortalIvaFlow
 from plugins.platforms.telegram.preparar_lote_flow import PrepararLoteFlow
 from plugins.platforms.telegram.provinciales_iibb import PROVINCIAS, ProvincialDeduccionesFlow
+from plugins.platforms.telegram.recategorizacion_flow import RecategorizacionFlow
 from plugins.platforms.telegram.sifere_actividades_flow import SifereActividadesFlow
 from plugins.platforms.telegram.vencimientos_flow import VencimientosFlow
 from plugins.platforms.telegram.vep_mes_flow import VepMesFlow
@@ -81,6 +82,7 @@ ENTRIES = (
     Entry('preparar-portal-iva', 'arca_preparar', 'pp:lote', 'pp', 'pp', 'casillas'),
     Entry('cargar-ddjj-iva', 'arca_preparar', 'dc:uno', 'ddjj_carga', 'dc'),
     Entry('borrador-iva-iibb', 'arca_preparar', 'pa:uno', 'padron_act_dom', 'pa'),
+    Entry('recategorizacion-monotributo', 'arca_preparar', 'rm:lote', 'rm', 'rm', 'casillas'),  # #341
     Entry('agip-ddjj', 'agip', 'ad:start', 'agip_ddjj', 'ad'),
     Entry('agip-retenciones', 'agip', 'ar:lote', 'agip_deducciones', 'ar', 'casillas'),
     Entry('comarb-deducciones', 'comarb', 'cd:lote', 'comarb_deducciones', 'cd', 'casillas'),
@@ -98,7 +100,8 @@ CASES = ('una', 'varias', 'ninguna', 'repetido', 'no-elegible')
 # Operation-specific conditions (files, period, access to download) come later.
 IDENTITY_ONLY = {'vencimientos', 'constancias', 'cruce-iva', 'cruce-varios-meses',
                  'conciliacion-mayor', 'apoc-uno', 'apoc-varios', 'borrador-iva-iibb', 'cargar-ddjj-iva',
-                 'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades', 'vep'}
+                 'comarb-un-mes', 'comarb-varios-meses', 'sifere-actividades', 'vep',
+                 'recategorizacion-monotributo'}  # #341: la lista ya es sólo la de monotributistas a su alcance
 FIRST = dict(id=71, nombre='Luisa Duragoma Accesorios Norte', cuit='20000000001', slug='accesorios',
              study_id=1, access_id=25, holder_cuit='20000000001', representative_id=71, relation_id=5)
 SECOND = dict(FIRST, id=72, nombre='Luisa de Ejemplo', cuit='20000000002', slug='segunda')
@@ -166,6 +169,7 @@ class Harness:
             prefix: self.with_db(ProvincialDeduccionesFlow(name)) for name, (_, _, prefix) in PROVINCIAS.items()
         }
         adapter._provinciales_iibb_flows['pp'] = self.with_db(PrepararLoteFlow())
+        adapter._provinciales_iibb_flows['rm'] = self.with_db(RecategorizacionFlow())
         adapter._vencimientos_flow = VencimientosFlow()
         adapter._constancias_flow = const = ConstanciasFlow()
         const._begin = lambda _actor, _study, cid, _confirmation: self.accepted.append(cid) or 1
@@ -202,6 +206,8 @@ class Harness:
             return [dict(id=row['id'], nombre=row['nombre'], cuit=row['cuit'], asignado=True,
                          elegible=bool(row['access_id']), motivo=None if row['access_id'] else 'No tiene acceso verificado.')
                     for row in ROWS]
+        if 'fn_recategorizacion_elegibles_telegram(42)' in sql:
+            return [[dict(id_contribuyente=row['id'], nombre=row['nombre'], cuit=row['cuit']) for row in ROWS if row['access_id']]]
         if 'fn_vep_mes_telegram(42,' in sql:
             action = sql.split("fn_vep_mes_telegram(42,'", 1)[1].split("'", 1)[0]
             return [{'r': self.vep_operation(action, json.loads(self.literals(sql)[0]))}]
