@@ -1,6 +1,5 @@
 """Recepción de PDF de Telegram y encolado común, sin Telegram ni PostgreSQL reales."""
 import asyncio
-import importlib.util
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -9,14 +8,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 # Este flujo se prueba aislado del arranque del adaptador y sus dependencias de medios.
-# Se carga por ruta con un nombre de módulo único, sin tocar sys.path, como
-# tests/gateway/_plugin_adapter_loader.py; así respeta la guardia del conftest.
-_RUTA_FLUJO = Path(__file__).resolve().parents[2] / 'plugins' / 'platforms' / 'telegram' / 'tarjetas_flow.py'
-_SPEC = importlib.util.spec_from_file_location('plugin_telegram_tarjetas_flow_258', _RUTA_FLUJO)
-_FLUJO = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = _FLUJO
-_SPEC.loader.exec_module(_FLUJO)
-TarjetasFlow = _FLUJO.TarjetasFlow
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'plugins/platforms/telegram'))
+from tarjetas_flow import TarjetasFlow
 
 
 def test_junta_documentos_reconoce_repetido_y_confirma_una_sola_vez(tmp_path):

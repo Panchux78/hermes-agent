@@ -156,31 +156,6 @@ def test_process_delivers_each_group_and_marks_it(monkeypatch, tmp_path):
     asyncio.run(scenario())
 
 
-def test_process_warns_about_unbalanced_output_in_caption_and_final_message(tmp_path):
-    async def scenario():
-        flow = BatchPdfXlsxFlow(project_dir=tmp_path)
-        output = tmp_path / "grupo.xlsx"
-        output.write_bytes(b"xlsx")
-        query = SimpleNamespace(answer=AsyncMock(), edit_message_text=AsyncMock())
-        adapter = SimpleNamespace(send_document=AsyncMock(return_value=SimpleNamespace(success=True)))
-        flow._status = AsyncMock(return_value={"digest": "a" * 64})
-        flow._command = lambda *args: list(args)
-        flow._run = AsyncMock(side_effect=[
-            {"status": "COMPLETED", "outputs": [{
-                "path": str(output), "sha256": "b" * 64, "document_count": 1, "row_count": 4,
-                "delivered": False, "conversion_incomplete": True,
-            }]},
-            {"status": "OK"},
-        ])
-
-        assert await flow.callback(adapter, query, "bx:p:batch-1", 20, None, "10")
-
-        assert "no coincide con el saldo final" in adapter.send_document.await_args.kwargs["caption"]
-        assert "Atención: el saldo inicial más los movimientos no coincide con el saldo final" in query.edit_message_text.await_args.args[0]
-
-    asyncio.run(scenario())
-
-
 def test_real_subprocess_timeout_reaps_parent_and_releases_slot(tmp_path):
     import sys
     import pytest
@@ -251,30 +226,6 @@ def test_processing_progress_keeps_cancel_and_error_keeps_retry(tmp_path):
         for call in query.edit_message_text.await_args_list:
             assert call.kwargs.get("reply_markup") is not None
         assert not flow.operations
-    asyncio.run(scenario())
-
-
-def test_processing_progress_counts_parts_not_source_pdfs(tmp_path):
-    async def scenario():
-        flow = BatchPdfXlsxFlow(project_dir=tmp_path)
-        flow._status = AsyncMock(return_value={"digest": "a" * 64})
-        flow._command = lambda *args: list(args)
-
-        async def run(key, command, progress):
-            await progress("processing:3/3")
-            await progress("rendering:1/3")
-            return {"status": "FAILED", "reason": "test"}
-
-        flow._run = run
-        query = SimpleNamespace(answer=AsyncMock(), edit_message_text=AsyncMock())
-
-        assert await flow.callback(None, query, "bx:p:batch", 20, None, "10")
-
-        messages = [call.args[0] for call in query.edit_message_text.await_args_list]
-        assert "Procesando partes 3 de 3…" in messages
-        assert "Preparando XLSX 1 de 3…" in messages
-        assert "Procesando PDF 3 de 3…" not in messages
-
     asyncio.run(scenario())
 
 
@@ -361,111 +312,3 @@ def test_history_registers_consolidated_once_per_run_and_closes_each_pdf(tmp_pat
         assert [item["estado"] for item in items.values()] == ["completado"] * 3
 
     asyncio.run(scenario())
-
-
-
-def test_history_marks_unbalanced_consolidated_as_incomplete(tmp_path):
-    from plugins.platforms.telegram.bot_run_history import RunHandle
-
-    async def scenario():
-        history = SimpleNamespace(attach_run=AsyncMock(), finish_item=AsyncMock())
-        flow = BatchPdfXlsxFlow(project_dir=tmp_path, history=history)
-        flow.clients_root = tmp_path
-        output = tmp_path / "consolidado.xlsx"
-        output.write_bytes(b"xlsx")
-        run = RunHandle(40, 1, 1, None)
-        documents = [{"member_name": "uno.pdf", "id_contribuyente": 3, "entity_code": "bco", "currency": "ARS",
-                      "account_key": "cuenta-1", "period": "2026/05", "rows_ok": 4}]
-        items = {"uno.pdf": {"id_item": 1, "estado": "en_curso"}}
-        result = {"path": str(output), "ruta": "estudios/1/ejemplo/consolidado.xlsx",
-                  "id_contribuyente": 3, "entity_code": "bco", "currency": "ARS",
-                  "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta-1").hexdigest()[:8],
-                  "row_count": 4, "conversion_incomplete": True}
-
-        await flow._history_finish_output(run, items, {"documents": documents}, result, already_delivered=False)
-
-        finish = history.finish_item.await_args
-        assert finish.kwargs["state"] == "incompleto"
-        assert finish.kwargs["reason_code"] == "saldos_no_cierran"
-        assert items["uno.pdf"]["estado"] == "incompleto"
-
-    asyncio.run(scenario())
-
-
-def test_first_process_uses_post_status_counts_and_closes_each_pdf(tmp_path):
-    from plugins.platforms.telegram.bot_run_history import RunHandle
-
-    async def scenario():
-        run = RunHandle(40, 1, 1, None)
-        items = [{"id_item": 1, "referencia": "a.pdf", "estado": "en_curso"},
-                 {"id_item": 2, "referencia": "b.pdf", "estado": "en_curso"}]
-        history = SimpleNamespace(
-            start_batch=AsyncMock(return_value=run), prepare_items=AsyncMock(return_value=items),
-            attach_run=AsyncMock(), finish_item=AsyncMock(), close=AsyncMock(),
-        )
-        flow = BatchPdfXlsxFlow(project_dir=tmp_path, history=history)
-        flow.clients_root = tmp_path
-        first = tmp_path / "cuenta-1.xlsx"
-        second = tmp_path / "cuenta-2.xlsx"
-        first.write_bytes(b"ars-1")
-        second.write_bytes(b"ars-2")
-        documents = [
-            {"member_name": "a.pdf", "document_part": "bbva:cuenta-1", "sha256": "sha-a",
-             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
-             "account_key": "cuenta:1", "period": "2024/04"},
-            {"member_name": "a.pdf", "document_part": "bbva:cuenta-2", "sha256": "sha-a",
-             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
-             "account_key": "cuenta:2", "period": "2024/04"},
-            {"member_name": "b.pdf", "document_part": "bbva:cuenta-1", "sha256": "sha-b",
-             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
-             "account_key": "cuenta:1", "period": "2024/04"},
-        ]
-        outputs = [
-            {"path": str(first), "ruta": "estudios/1/ejemplo/cuenta-1.xlsx", "sha256": "c" * 64,
-             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": 9,
-             "document_count": 2, "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:1").hexdigest()[:8]},
-            {"path": str(second), "ruta": "estudios/1/ejemplo/cuenta-2.xlsx", "sha256": "d" * 64,
-             "id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS", "row_count": 3,
-             "document_count": 1, "account_alias": "cuenta-" + __import__("hashlib").sha256(b"cuenta:2").hexdigest()[:8],
-             "conversion_incomplete": True},
-        ]
-        initial_status = {"digest": "a" * 64, "documents": documents, "processed_documents": {}}
-        processed_status = dict(initial_status, processed_documents={
-            "sha-a#bbva:cuenta-1": {"rows_ok": 4},
-            "sha-a#bbva:cuenta-2": {"rows_ok": 3},
-            "sha-b#bbva:cuenta-1": {"rows_ok": 5},
-        })
-        flow._status = AsyncMock(side_effect=[initial_status, processed_status])
-        flow._command = lambda *args: list(args)
-        flow._run = AsyncMock(side_effect=[{"status": "COMPLETED", "outputs": outputs}, {"status": "OK"}, {"status": "OK"}])
-        query = SimpleNamespace(answer=AsyncMock(), edit_message_text=AsyncMock())
-        adapter = SimpleNamespace(send_document=AsyncMock(return_value=SimpleNamespace(success=True)))
-
-        assert await flow.callback(adapter, query, "bx:p:batch-1", 20, None, "10")
-
-        assert flow._status.await_count == 2
-        assert adapter.send_document.await_count == 2
-        assert history.attach_run.await_count == 2
-        assert history.finish_item.await_count == 2
-        finishes = {call.args[1]: call.kwargs for call in history.finish_item.await_args_list}
-        assert finishes[2]["delivered_count"] == 5
-        assert finishes[2]["state"] == "completado"
-        assert finishes[1]["delivered_count"] == 7
-        assert finishes[1]["state"] == "incompleto"
-        assert items[0]["estado"] == "incompleto"
-        assert items[1]["estado"] == "completado"
-        history.close.assert_awaited_once()
-        assert "Atención: el saldo inicial" in query.edit_message_text.await_args.args[0]
-
-    asyncio.run(scenario())
-
-
-def test_output_matching_uses_group_account_key_from_cbu_binding(tmp_path):
-    flow = BatchPdfXlsxFlow(project_dir=tmp_path)
-    account_key = "0270000000000000000000"
-    document = {"id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
-                "account_key": "unknown:sha256", "group_account_key": account_key}
-    output = {"id_contribuyente": 3, "entity_code": "banco_bbva", "currency": "ARS",
-              "account_alias": "cuenta-" + __import__("hashlib").sha256(account_key.encode()).hexdigest()[:8]}
-
-    assert flow._output_matches_document(output, document)

@@ -228,72 +228,44 @@ class PdfXlsxFlow:
             with tempfile.TemporaryDirectory(prefix="contabot-pdf-xlsx-") as work:
                 output, result = await self._convert(document, Path(work), report_progress,
                                                      telegram_user_id=user_id)
-                raw_outputs = result.get("outputs") if isinstance(result.get("outputs"), list) else []
-                deliveries = [(output, result)] if not raw_outputs else [
-                    (Path(str(raw["output_path"])), raw) for raw in raw_outputs
-                ]
-                delivered_outputs = []
-                partial_delivery = False
-                for output, raw in deliveries:
-                    if history is not None:
-                        await self._history_attach(history, output, raw)
-                    delivery_name = self._delivery_filename(output)
-                    if delivery_name != output.name:
-                        await self._send(
-                            adapter,
-                            chat_id,
-                            "Aviso: por el límite de Telegram, el archivo se enviará con un nombre acortado a 64 caracteres.",
-                            thread_id,
-                        )
-                    caption = self._success_caption(raw)
-                    delivery = await adapter.send_document(
-                        chat_id=str(chat_id),
-                        file_path=str(output),
-                        file_name=delivery_name,
-                        caption=caption,
-                        metadata={"thread_id": thread_id} if thread_id is not None else None,
+                if history is not None:
+                    await self._history_attach(history, output, result)
+                delivery_name = self._delivery_filename(output)
+                if delivery_name != output.name:
+                    await self._send(
+                        adapter,
+                        chat_id,
+                        "Aviso: por el límite de Telegram, el archivo se enviará con un nombre acortado a 64 caracteres.",
+                        thread_id,
                     )
-                    if not delivery.success:
-                        if not delivered_outputs:
-                            raise RuntimeError("Telegram no confirmó la entrega del Excel")
-                        partial_delivery = True
-                        break
-                    delivered_outputs.append((output, raw))
-                    delivered_filename = getattr(delivery, "delivered_filename", None)
-                    if delivered_filename is not None and delivered_filename != delivery_name:
-                        logger.warning(
-                            "[PDF-XLSX] stage=delivery status=DELIVERY_FILENAME_MISMATCH expected=%r delivered=%r",
-                            delivery_name,
-                            delivered_filename,
-                        )
-                incomplete = any(raw.get("conversion_incomplete") is True for _, raw in deliveries)
-                final_result = dict(result)
-                first = deliveries[0][1]
-                generated_rows = sum(int(raw.get("rows_ok") or 0) for _, raw in deliveries)
-                delivered_rows = sum(int(raw.get("rows_ok") or 0) for _, raw in delivered_outputs)
-                final_result.update({
-                    "id_contribuyente": first.get("id_contribuyente"),
-                    "periodo": first.get("periodo"),
-                    "rows_ok": delivered_rows,
-                    "generated_rows_ok": generated_rows,
-                    "delivered_rows_ok": delivered_rows,
-                    "generated_file_count": len(deliveries),
-                    "delivered_file_count": len(delivered_outputs),
-                    "conversion_incomplete": incomplete,
-                })
+                caption = self._success_caption(result)
+                delivery = await adapter.send_document(
+                    chat_id=str(chat_id),
+                    file_path=str(output),
+                    file_name=delivery_name,
+                    caption=caption,
+                    metadata={"thread_id": thread_id} if thread_id is not None else None,
+                )
+                if not delivery.success:
+                    raise RuntimeError("Telegram no confirmó la entrega del Excel")
+                delivered_filename = getattr(delivery, "delivered_filename", None)
+                if delivered_filename is not None and delivered_filename != delivery_name:
+                    logger.warning(
+                        "[PDF-XLSX] stage=delivery status=DELIVERY_FILENAME_MISMATCH expected=%r delivered=%r",
+                        delivery_name,
+                        delivered_filename,
+                    )
+                incomplete = result.get("conversion_incomplete") is True
                 if history is not None:
                     await self._history_finish(
                         history,
-                        state="incompleto" if incomplete or partial_delivery else "completado",
-                        reason_code=("entrega_parcial" if partial_delivery else
-                                     "saldos_no_cierran" if incomplete else "conversion_completada"),
+                        state="incompleto" if incomplete else "completado",
+                        reason_code="saldos_no_cierran" if incomplete else "conversion_completada",
                         reason_text=(
-                            f"Se entregaron {len(delivered_outputs)} de {len(deliveries)} Excel; Telegram no confirmó el resto."
-                            if partial_delivery else
                             "La planilla fue generada, pero la cadena de saldos no cierra."
                             if incomplete else "La conversión y la entrega finalizaron correctamente."
                         ),
-                        result=final_result,
+                        result=result,
                         converted=True,
                     )
         except asyncio.CancelledError:
@@ -347,24 +319,8 @@ class PdfXlsxFlow:
                 logger.exception("[PDF-XLSX] stage=history_finish status=ERROR")
             await self._send(adapter, chat_id, "Ocurrió un error técnico al convertir o entregar el Excel.", thread_id)
             return True
-        if partial_delivery:
-            await self._send(
-                adapter, chat_id,
-                f"Se entregaron {len(delivered_outputs)} de {len(deliveries)} Excel. "
-                "Telegram no confirmó los pendientes; la entrega quedó parcial.",
-                thread_id,
-            )
-        else:
-            await self._send(
-                adapter, chat_id, "Excel enviado." if len(deliveries) == 1 else f"Se entregaron {len(deliveries)} Excel.",
-                thread_id,
-                self._cruce_offer(adapter, chat_id, thread_id, user_id, final_result) if len(deliveries) == 1 else None,
-            )
-        if len(deliveries) > 1:
-            for delivered_output, raw in delivered_outputs:
-                offer = self._cruce_offer(adapter, chat_id, thread_id, user_id, raw)
-                if offer is not None:
-                    await self._send(adapter, chat_id, f"Cruce IVA para {delivered_output.name}:", thread_id, offer)
+        await self._send(adapter, chat_id, "Excel enviado.", thread_id,
+                         self._cruce_offer(adapter, chat_id, thread_id, user_id, result))
         return True
 
     @staticmethod
@@ -558,33 +514,11 @@ class PdfXlsxFlow:
             await proc.wait()
             raise ConversionFailure("ERROR_TECNICO", "DOCUMENT_TIMEOUT", run_id) from None
         result = self._read_result(raw)
-        raw_outputs = result.get("outputs") if isinstance(result.get("outputs"), list) else []
-        output = workdir / "missing.xlsx"
-        failure_result = result
-        if raw_outputs:
-            missing_output = any(
-                not isinstance(raw, dict)
-                or raw.get("status", "CONVERTED") != "CONVERTED"
-                or not isinstance(raw.get("output_path"), str)
-                or not Path(raw["output_path"]).is_file()
-                for raw in raw_outputs
-            )
-            first = raw_outputs[0]
-            if isinstance(first, dict) and isinstance(first.get("output_path"), str):
-                output = Path(first["output_path"])
-            if missing_output:
-                failed = next(
-                    (raw for raw in raw_outputs if isinstance(raw, dict) and raw.get("status", "CONVERTED") != "CONVERTED"),
-                    None,
-                )
-                failure_result = dict(result, **failed) if failed is not None else dict(result, reason="OUTPUT_CONTRACT_INVALID")
-        else:
-            output_value = result.get("output_path")
-            output = Path(output_value) if isinstance(output_value, str) else output
-            missing_output = not output.is_file()
-        if proc.returncode != 0 or result.get("status") != "CONVERTED" or missing_output:
-            status = str(failure_result.get("status") or "ERROR_TECNICO")
-            reason = self._router_failure_reason(failure_result, stderr, proc.returncode)
+        output_value = result.get("output_path")
+        output = Path(output_value) if isinstance(output_value, str) else workdir / "missing.xlsx"
+        if proc.returncode != 0 or result.get("status") != "CONVERTED" or not output.is_file():
+            status = str(result.get("status") or "ERROR_TECNICO")
+            reason = self._router_failure_reason(result, stderr, proc.returncode)
             logger.warning(
                 "[PDF-XLSX] run_id=%s stage=router status=%s reason=%s stderr_present=%s",
                 run_id, status, reason, bool(stderr.strip()),
@@ -656,8 +590,6 @@ class PdfXlsxFlow:
 
     @staticmethod
     def _success_caption(result: dict[str, Any]) -> str:
-        if result.get("conversion_incomplete") is True:
-            return "Excel generado con advertencia: el saldo inicial más los movimientos no coincide con el saldo final."
         rows = int(result.get("rows_ok") or 0)
         if rows == 0:
             return "Excel generado. No se detectaron movimientos del mes."
