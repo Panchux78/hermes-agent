@@ -24,13 +24,15 @@ from plugins.platforms.telegram.contributor_selector import PICK_AT_LEAST_ONE, L
 from plugins.platforms.telegram.documentos_contabot import archivo_guardado
 from plugins.platforms.telegram.fiscal_scope import _literal
 from plugins.platforms.telegram.menu_buttons import menu_label
+from plugins.platforms.telegram.telegram_media_retry import request_may_have_delivered
 
 log = logging.getLogger(__name__)
 TITULO = 'Recategorización de Monotributo'
 MESES = ('enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre',
          'noviembre', 'diciembre')
 LIMITE_TELEGRAM = 45_000_000
-OPERAR = frozenset({'estado', 'mensaje', 'mostrado', 'reclamar', 'enviada', 'error', 'cancelar'})
+OPERAR = frozenset({'estado', 'mensaje', 'mostrado', 'reclamar', 'parte', 'cerrar', 'cancelar'})
+RUTA_PANEL = 'Panel › Operaciones › Recategorización de Monotributo'
 MOTIVOS = {
     'no_elegible': 'Alguno de los contribuyentes ya no está a tu alcance o dejó de ser monotributista con acceso ARCA.',
     'sin_elegibles': 'No hay monotributistas con acceso ARCA verificado a tu alcance.',
@@ -132,8 +134,11 @@ class RecategorizacionFlow(ComarbDeduccionesFlow):
             pass
         actor = FiscalScope._telegram_id(state.user_id)
         elegidos = [int(i['id']) for i in self._elegidos(state)]
-        seleccion = 'uno' if len(elegidos) == 1 else 'seleccion'
-        ids = f"ARRAY[{','.join(map(str, elegidos))}]::bigint[]"
+        # «Marcar todos» + Listo es «Todos los monotributistas»: el mismo pedido que «Todos» del panel (la base
+        # recalcula la cartera al encolar) y, si ya hay uno activo, se sigue ése.
+        todos = state.modo == 'lote' and len(elegidos) > 1 and {int(i['id']) for i in state.lote.elegibles} == set(elegidos)
+        seleccion = 'todos' if todos else 'uno' if len(elegidos) == 1 else 'seleccion'
+        ids = 'NULL::bigint[]' if todos else f"ARRAY[{','.join(map(str, elegidos))}]::bigint[]"
         try:
             rows = await asyncio.to_thread(self._write, f"SELECT console.fn_recategorizacion_encolar_telegram({actor},"
                                                         f"'{vuelta}','{seleccion}',{ids})::text;")
@@ -213,8 +218,29 @@ def _operar(flow, actor, pedido, accion, datos=None):
     return rows[0] if rows and isinstance(rows[0], dict) else None
 
 
+def _resultado_envio(enviado) -> str:
+    """enviada | incierta (pudo haber llegado: no se reenvía) | rechazada (se reintenta)."""
+    raw = getattr(enviado, 'raw_response', None) or {}
+    if isinstance(raw, dict) and (raw.get('ambiguous') or raw.get('delivery_uncertain')):
+        return 'incierta'
+    return 'enviada' if getattr(enviado, 'success', False) else 'rechazada'
+
+
+def _aviso(pedido: int, entrega: str, partes: int) -> str | None:
+    if entrega == 'incierta':
+        return (f'Pedido #{pedido}: no pude confirmar que te llegaron todos los papeles. Si falta alguno, '
+                f'está en {RUTA_PANEL} (pedido #{pedido}).')
+    if entrega == 'error':
+        return (f'Pedido #{pedido}: no pude entregarte el papel por Telegram. Está en {RUTA_PANEL} (pedido #{pedido}).'
+                if partes else f'Pedido #{pedido}: el papel incluye contribuyentes que ya no están a tu alcance y no se entrega.')
+    return None
+
+
 async def actualizar(flow, adapter, actor, pedido):
-    """Avance en el mensaje del pedido y, al terminar, el papel por privado a quien lo pidió."""
+    """Avance en el mensaje del pedido y, al terminar, el papel por privado parte por parte a quien lo sigue.
+
+    Cada parte queda registrada en la base: una confirmada no se reenvía, una rechazada se reintenta (hasta tres
+    intentos), una dudosa no se repite y se avisa. Si el proceso cae a mitad, la base vuelve a ofrecer la entrega."""
     async def operar(accion, datos=None):
         return await asyncio.to_thread(_operar, flow, actor, pedido, accion, datos)
 
@@ -225,7 +251,7 @@ async def actualizar(flow, adapter, actor, pedido):
     if fila.get('mensaje_id'):
         try:
             await adapter._bot.edit_message_text(chat_id=actor, message_id=fila['mensaje_id'], text=texto[:4000],
-                                                 reply_markup=_cancelar_pedido(pedido) if fila['activo'] else None)
+                                                 reply_markup=_cancelar_pedido(pedido) if fila.get('cancelable') else None)
         except BadRequest as exc:
             if 'message is not modified' not in str(exc).lower() and fila['activo']:
                 raise
@@ -235,29 +261,44 @@ async def actualizar(flow, adapter, actor, pedido):
     reclamado = await operar('reclamar')
     if not reclamado:
         return
-    try:
-        pesados = 0
-        for archivo in reclamado['archivos']:
+    if reclamado.get('entrega') == 'error':          # agotó los intentos: aviso y fin
+        await adapter._bot.send_message(chat_id=actor, text=_aviso(pedido, 'error', 1))
+        return
+    pesados = 0
+    for archivo in reclamado['archivos']:
+        if archivo['entrega'] in ('enviada', 'incierta', 'en_panel'):
+            continue
+        # El alcance se revalida antes de cada parte: si cambió, esa parte no sale.
+        vigente = await operar('estado')
+        clave = (archivo['nombre'], archivo['sha256'], archivo['ruta'])
+        if not vigente or clave not in {(a['nombre'], a['sha256'], a['ruta']) for a in vigente['archivos']}:
+            continue
+        try:
             path = archivo_guardado(None, flow.clients_root, archivo['ruta'], archivo['sha256'])
-            vigente = await operar('estado')
-            # El alcance se revalida antes de cada archivo: si cambió, no se entrega.
-            if not vigente or archivo not in vigente['archivos']:
-                raise RuntimeError('alcance_entrega_cambio')
-            if path.stat().st_size > LIMITE_TELEGRAM:
-                pesados += 1
-                continue
-            enviado = await adapter.send_document(chat_id=str(actor), file_path=str(path), file_name=archivo['nombre'],
-                                                  caption=texto[:1000])
-            if not enviado.success:
-                raise RuntimeError('entrega_no_confirmada')
-        if pesados:
-            await adapter._bot.send_message(chat_id=actor, text=f'{pesados} papeles superan el límite de Telegram: están en el panel.')
-        if not reclamado['archivos'] and not fila.get('mensaje_id'):
-            await adapter._bot.send_message(chat_id=actor, text=texto[:4000])
-        await operar('enviada')
-    except Exception:
-        await operar('error')
-        raise
+        except Exception as exc:
+            log.warning('Recategorización: papel no disponible, pedido=%s clase=%s', pedido, type(exc).__name__)
+            await operar('parte', {'archivo': archivo['nombre'], 'resultado': 'rechazada'})
+            continue
+        if path.stat().st_size > LIMITE_TELEGRAM:
+            pesados += 1
+            await operar('parte', {'archivo': archivo['nombre'], 'resultado': 'en_panel'})
+            continue
+        titulo = texto if archivo.get('partes', 1) == 1 else f"{texto}\nParte {archivo['parte']} de {archivo['partes']}"
+        try:
+            resultado = _resultado_envio(await adapter.send_document(
+                chat_id=str(actor), file_path=str(path), file_name=archivo['nombre'], caption=titulo[:1000]))
+        except Exception as exc:
+            resultado = 'incierta' if request_may_have_delivered(exc) else 'rechazada'
+        await operar('parte', {'archivo': archivo['nombre'], 'resultado': resultado})
+    if pesados:
+        await adapter._bot.send_message(chat_id=actor, text=f'Pedido #{pedido}: {pesados} papel{"es superan" if pesados > 1 else " supera"} '
+                                                            f'el límite de Telegram: está{"n" if pesados > 1 else ""} en {RUTA_PANEL}.')
+    cierre = await operar('cerrar') or {}
+    if not reclamado['archivos'] and not fila.get('mensaje_id') and cierre.get('entrega') == 'enviada':
+        await adapter._bot.send_message(chat_id=actor, text=texto[:4000])
+    aviso = _aviso(pedido, cierre.get('entrega', 'error'), len(reclamado['archivos']))
+    if aviso:
+        await adapter._bot.send_message(chat_id=actor, text=aviso)
 
 
 async def entregas(flow, adapter):

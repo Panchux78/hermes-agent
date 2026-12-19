@@ -4,6 +4,8 @@ La selección de contribuyentes es la común y la cubre la matriz #243 (tests/ga
 Dobles: la base responde con funciones fijas; las de 0229 se prueban en ContaBot contra PostgreSQL real.
 """
 import asyncio
+import base64
+import json
 import time
 from datetime import date
 from types import SimpleNamespace as NS
@@ -75,12 +77,15 @@ def test_grupo_no_opera_ni_toca_la_base():
 
 def test_listo_pide_la_vuelta_y_encola_lo_tildado_y_vincula_el_mensaje():
     vistos = []
+    rf_lote = Lote.desde_filas('n1', [{'id': 11, 'nombre': 'Contribuyente 1'}, {'id': 12, 'nombre': 'Contribuyente 2'},
+                                      {'id': 13, 'nombre': 'Contribuyente 3'}])
 
     def write(sql):
         vistos.append(sql)
         return [{'estado': 'ok', 'id_pedido': 7}] if 'encolar_telegram' in sql else [{'ok': True}]
     flow, ad = _flow(write), _adapter()
-    _en_lote(flow, {11, 12})
+    rf_lote.marcados = {11, 12}
+    flow.states[flow._key(100, None, '100')] = State('100', 'n1', 'lote', 'lote', lote=rf_lote)
 
     async def escenario():
         await flow.callback(ad, _query(), 'rm:lc:n1', 100, None, '100')
@@ -155,37 +160,114 @@ def _accion(sql):
     return sql.split(',')[2].strip("'")
 
 
-def test_entrega_privada_una_vez_y_con_alcance_revalidado(monkeypatch, tmp_path):
+def _datos(sql):
+    """El gateway manda el JSON en base64 (fiscal_scope._literal): se decodifica para ver qué parte informó."""
+    return json.loads(base64.b64decode(sql.split("decode('", 1)[1].split("'", 1)[0]))
+
+
+def _entrega(tmp_path, monkeypatch, archivos, envios, cierre='enviada', vistas=None):
+    """Doble de la base para una entrega: registra acciones y partes; ``envios``: resultado de cada send_document."""
     papel = tmp_path / 'p.xlsx'
     papel.write_bytes(b'x')
     monkeypatch.setattr(rf, 'archivo_guardado', lambda _p, _r, ruta, sha: papel)
-    archivo = {'ruta': 'estudios/1/recategorizacion-monotributo/p.xlsx', 'sha256': 'a' * 64, 'nombre': 'p.xlsx'}
     estado = {'estado': 'listo', 'progreso': 'Listo.', 'titulo': 'Recategorización 2026-07', 'mensaje_id': 900,
-              'archivos': [archivo], 'activo': False}
-    acciones = []
-    flow = NS(clients_root=tmp_path, _write=Mock(side_effect=lambda s: acciones.append(_accion(s)) or
-                                                  ([estado] if _accion(s) in ('estado', 'reclamar') else [{'ok': True}])))
+              'archivos': archivos, 'activo': False, 'cancelable': False}
+    vistas = iter(vistas) if vistas is not None else None
+    acciones, partes = [], []
+
+    def write(sql):
+        accion = _accion(sql)
+        acciones.append(accion)
+        if accion == 'parte':
+            partes.append(_datos(sql))
+        if accion == 'cerrar':
+            return [{'ok': True, 'entrega': cierre, 'reintento': cierre == 'pendiente'}]
+        if accion in ('estado', 'reclamar'):
+            return [next(vistas) if vistas is not None and accion == 'estado' and acciones.count('estado') > 1 else estado]
+        return [{'ok': True}]
+    flow = NS(clients_root=tmp_path, _write=Mock(side_effect=write))
+    ad = _adapter()
+    ad.send_document = AsyncMock(side_effect=envios)
+    asyncio.run(rf.actualizar(flow, ad, 100, 7))
+    return acciones, partes, ad
+
+
+def _parte(n, entrega='pendiente'):
+    return {'ruta': f'estudios/1/recategorizacion-monotributo/7/p{n}.xlsx', 'sha256': str(n) * 64, 'nombre': f'p{n}.xlsx',
+            'parte': n, 'partes': 2, 'entrega': entrega}
+
+
+def test_entrega_privada_parte_por_parte(monkeypatch, tmp_path):
+    acciones, partes, ad = _entrega(tmp_path, monkeypatch, [_parte(1), _parte(2)], [NS(success=True), NS(success=True)])
+    assert acciones == ['estado', 'mostrado', 'reclamar', 'estado', 'parte', 'estado', 'parte', 'cerrar']
+    assert partes == [{'archivo': 'p1.xlsx', 'resultado': 'enviada'}, {'archivo': 'p2.xlsx', 'resultado': 'enviada'}]
+    assert ad.send_document.await_args.kwargs['chat_id'] == '100'
+    assert ad.send_document.await_args.kwargs['caption'].endswith('Parte 2 de 2')
+    assert ad._bot.edit_message_text.await_args.kwargs['reply_markup'] is None
+    assert ad.enviados == []                                     # sin avisos
+
+
+def test_reintento_no_reenvia_lo_confirmado(monkeypatch, tmp_path):
+    acciones, partes, ad = _entrega(tmp_path, monkeypatch, [_parte(1, 'enviada'), _parte(2, 'rechazada')], [NS(success=True)])
+    assert ad.send_document.await_count == 1 and ad.send_document.await_args.kwargs['file_name'] == 'p2.xlsx'
+    assert partes == [{'archivo': 'p2.xlsx', 'resultado': 'enviada'}]
+
+
+def test_parcial_rechazado_queda_para_reintento_y_dudoso_se_avisa(monkeypatch, tmp_path):
+    # La primera sale, la segunda falla: la base la vuelve a ofrecer (sin aviso todavía).
+    _, partes, ad = _entrega(tmp_path, monkeypatch, [_parte(1), _parte(2)], [NS(success=True), NS(success=False)],
+                             cierre='pendiente')
+    assert [x['resultado'] for x in partes] == ['enviada', 'rechazada'] and ad.enviados == []
+    # Pudo haber llegado: no se reenvía y se avisa con el pedido y el camino del panel.
+    dudoso = NS(success=True, raw_response={'ambiguous': True})
+    _, partes, ad = _entrega(tmp_path, monkeypatch, [_parte(1), _parte(2)], [NS(success=True), dudoso], cierre='incierta')
+    assert [x['resultado'] for x in partes] == ['enviada', 'incierta']
+    assert 'Pedido #7' in ad.enviados[-1][1] and rf.RUTA_PANEL in ad.enviados[-1][1]
+    # Agotados los intentos: aviso de error.
+    _, _, ad = _entrega(tmp_path, monkeypatch, [_parte(2, 'rechazada')], [NS(success=False)], cierre='error')
+    assert ad.enviados[-1][1].startswith('Pedido #7: no pude entregarte el papel por Telegram.')
+
+
+def test_alcance_revalidado_antes_de_cada_parte(monkeypatch, tmp_path):
+    # Entre el reclamo y el envío el actor perdió a un contribuyente de la segunda parte: esa no sale.
+    p1, p2 = _parte(1), _parte(2)
+    sin_p2 = {'estado': 'listo', 'progreso': 'Listo.', 'titulo': 'R', 'mensaje_id': 900, 'archivos': [p1], 'activo': False}
+    acciones, partes, ad = _entrega(tmp_path, monkeypatch, [p1, p2], [NS(success=True)], vistas=[sin_p2, sin_p2])
+    assert ad.send_document.await_count == 1
+    assert partes == [{'archivo': 'p1.xlsx', 'resultado': 'enviada'}]
+    assert acciones[-1] == 'cerrar'
+
+
+def test_reclamo_agotado_avisa_y_no_envia(monkeypatch, tmp_path):
+    papel = tmp_path / 'p.xlsx'
+    papel.write_bytes(b'x')
+    estado = {'estado': 'listo', 'progreso': 'Listo.', 'titulo': 'R', 'mensaje_id': 900, 'archivos': [], 'activo': False}
+    flow = NS(clients_root=tmp_path, _write=Mock(side_effect=lambda s: [estado] if _accion(s) == 'estado'
+                                                   else [{'ok': False, 'entrega': 'error'}] if _accion(s) == 'reclamar' else [{'ok': True}]))
     ad = _adapter()
     asyncio.run(rf.actualizar(flow, ad, 100, 7))
-    assert acciones == ['estado', 'mostrado', 'reclamar', 'estado', 'enviada']
-    assert ad.send_document.await_args.kwargs['chat_id'] == '100'
-    assert ad._bot.edit_message_text.await_args.kwargs['reply_markup'] is None
-
-    # Si entre el reclamo y el envío el actor perdió a un contribuyente, el libro no sale y la entrega queda en error.
-    acciones.clear()
-    vistas = iter([estado, estado, {**estado, 'archivos': []}])
-    flow._write = Mock(side_effect=lambda s: acciones.append(_accion(s)) or
-                       ([next(vistas)] if _accion(s) in ('estado', 'reclamar') else [{'ok': True}]))
-    ad = _adapter()
-    with pytest.raises(RuntimeError, match='alcance_entrega_cambio'):
-        asyncio.run(rf.actualizar(flow, ad, 100, 7))
     ad.send_document.assert_not_awaited()
-    assert acciones[-1] == 'error'
+    assert rf.RUTA_PANEL in ad.enviados[-1][1]
+
+
+def test_marcar_todos_es_el_pedido_todos_del_panel():
+    vistos = []
+    flow, ad = _flow(lambda s: vistos.append(s) or ([{'estado': 'existente', 'id_pedido': 9}] if 'encolar' in s else [{'ok': True}])), _adapter()
+    _en_lote(flow, {11, 12})
+
+    async def escenario():
+        await flow.callback(ad, _query(), 'rm:lc:n1', 100, None, '100')
+        state = flow.states[flow._key(100, None, '100')]
+        await flow.callback(ad, _query(), f'rm:v:{state.nonce}:{VUELTA}', 100, None, '100')
+    asyncio.run(escenario())
+    # Con todos marcados va como «todos» (sin ids): si el panel ya lo pidió, Telegram sigue ese pedido.
+    assert vistos[0] == f"SELECT console.fn_recategorizacion_encolar_telegram(100,'{VUELTA}','todos',NULL::bigint[])::text;"
+    assert 'Pedido #9' in ad.enviados[-1][1] and 'Ya estaba en curso' in ad.enviados[-1][1]
 
 
 def test_en_curso_solo_actualiza_el_mensaje_con_cancelar():
     estado = {'estado': 'preparando', 'progreso': 'Consultando 1 de 3', 'titulo': 'Recategorización 2026-07',
-              'mensaje_id': 900, 'archivos': [], 'activo': True}
+              'mensaje_id': 900, 'archivos': [], 'activo': True, 'cancelable': True}
     flow = NS(_write=Mock(side_effect=lambda s: [estado] if "'estado'" in s else [{'ok': True}]))
     ad = _adapter()
     asyncio.run(rf.actualizar(flow, ad, 100, 7))
