@@ -1,0 +1,280 @@
+"""Botonera PTB y procedencia nativa con clientes sintéticos, sin servicio Telegram."""
+import asyncio
+import re
+import time
+from base64 import b64decode
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, Mock
+from uuid import UUID
+
+import pytest
+
+from plugins.platforms.telegram import execution_origin
+from plugins.platforms.telegram.adapter import TelegramAdapter
+from plugins.platforms.telegram.contributor_selector import route_active_selection
+from plugins.platforms.telegram.copiativos_flow import CopiativosFlow, _consultar, _mensajes
+from plugins.platforms.telegram.menu_buttons import ARCA_CONSULTAS
+
+ACTOR = 901000343
+LLAVE = '67118122-66d1-45a4-96b1-9717957bd15a'
+RESULTADO = {
+    'estado': 'parcial', 'casos': [
+        dict(contribuyente='Cliente de ensayo', periodo='09/2026', libro='compras',
+             estado='presentacion_no_verificable', motivo='No pudimos verificar la última presentación.'),
+        dict(contribuyente='Cliente de ensayo', periodo='09/2026', libro='ventas',
+             estado='disponible', secuencia=2, cantidad=1, condiciones_pendientes=1, muestra=[
+                 dict(fecha='2026-09-01', comprobante='Factura A · 00004-00000021',
+                      contraparte='Ejemplo', importe_ars='30.12', consultado_en='2026-09-13T15:00:00Z',
+                      aviso='La condición queda pendiente.')
+             ]),
+    ],
+}
+
+
+def _leer(sql):
+    if 'fn_actor_telegram_vinculado' in sql:
+        return [{'linked': True}]
+    if 'fn_actor_telegram_permiso' in sql:
+        return [{'allowed': True}]
+    assert 'fn_copiativos_telegram_cartera' in sql
+    return [dict(id=411, nombre='Cliente de ensayo', cuit='20000000001', asignado=True)]
+
+
+def _boton(markup, prefijo):
+    return next(b.callback_data for fila in markup.inline_keyboard for b in fila if b.callback_data.startswith(prefijo))
+
+
+def test_botonera_nativa_conserva_persona_periodo_y_rechaza_repeticion(monkeypatch):
+    from plugins.platforms.telegram import lunix_origin
+    monkeypatch.setattr(lunix_origin, 'claim', lambda *_: False)
+    escrituras = []
+    tareas = []
+
+    def emitir(sql):
+        escrituras.append((sql, execution_origin.environment({})))
+        return [{'ticket': LLAVE}]
+
+    def consultar(origen, ticket):
+        tareas.append((origen, ticket))
+        return RESULTADO
+
+    flow = CopiativosFlow(NS(_query=_leer, _write_query=emitir), consultar=consultar)
+    adapter = object.__new__(TelegramAdapter)
+    adapter._bot = NS(send_message=AsyncMock())
+    adapter._copiativos_flow = flow
+    adapter._accept_update = Mock()
+    adapter._callback_authorized = AsyncMock(return_value=True)
+    entrada = execution_origin.incoming(adapter._handle_callback_query)
+
+    def mensaje(texto=None, chat=ACTOR, thread=None):
+        return NS(from_user=NS(id=ACTOR), chat_id=chat, text=texto, message_thread_id=thread, message_id=21)
+
+    async def tocar(data, numero, chat=ACTOR, tipo='private', thread=None):
+        msg = mensaje(chat=chat, thread=thread)
+        query = NS(data=data, from_user=msg.from_user, message=msg, answer=AsyncMock(),
+                   edit_message_text=AsyncMock())
+        adapter._callback_ctx = Mock(return_value=dict(chat_id=chat, chat_type=tipo, thread_id=thread))
+        await entrada(NS(update_id=numero, callback_query=query, effective_message=msg,
+                         effective_chat=NS(id=chat)), None)
+        return query
+
+    def teclado():
+        return adapter._bot.send_message.await_args.kwargs['reply_markup']
+
+    async def caso():
+        inicio = _boton(TelegramAdapter._menu_panel_keyboard('arca_consultar'), 'cv:start')
+        await tocar(inicio, 1, chat=-20, tipo='group')
+        await tocar(inicio, 2, thread=2)
+        adapter._bot.send_message.assert_not_awaited()
+        await tocar(inicio, 3)
+        anterior = _boton(teclado(), 'cv:lt:')
+        assert await flow.text(adapter, mensaje('Cliente de ensayo'))
+        vigente = _boton(teclado(), 'cv:lt:')
+        assert anterior != vigente
+        viejo = await tocar(anterior, 4)
+        viejo.edit_message_text.assert_not_awaited()
+        edicion = await tocar(vigente, 5)
+        listo = _boton(edicion.edit_message_text.await_args.kwargs['reply_markup'], 'cv:lc:')
+        await tocar(listo, 6)
+        assert await flow.text(adapter, mensaje('10/2026-09/2026'))
+        assert not escrituras
+        assert await route_active_selection(adapter, mensaje('09/2026-10/2026'), 7)
+        libros = _boton(teclado(), 'cv:ambos:')
+        await tocar(libros, 19)
+        await tocar(libros, 20)
+        assert len(escrituras) == 1
+        sql, env = escrituras[0]
+        assert f'({ACTOR},ARRAY[411]' in sql
+        assert [b64decode(valor).decode() for valor in re.findall(r"decode\('([^']+)'", sql)] == [
+            '2026-09', '2026-10', 'compras', 'ventas']
+        assert env['CONTABOT_ORIGEN_ENTRADA'] == 'update:19/callback'
+        assert env['CONTABOT_ORIGEN_CANAL'] == 'telegram'
+        assert env['CONTABOT_ORIGEN_ACTOR'] == str(ACTOR)
+        assert tareas == [('http://127.0.0.1:8000', LLAVE)]
+        respuesta = adapter._bot.send_message.await_args.kwargs['text']
+        assert 'Cliente de ensayo' in respuesta and 'No pudimos verificar' in respuesta
+        assert '00004-00000021' in respuesta and 'padrón del 13/09/2026' in respuesta and LLAVE not in respuesta
+
+    asyncio.run(caso())
+
+
+def test_denegacion_no_carga_cartera_ni_emite_boleto():
+    def rechazar(sql):
+        if 'fn_actor_telegram_vinculado' in sql:
+            return [{'linked': True}]
+        assert 'fn_actor_telegram_permiso' in sql
+        return [{'allowed': False}]
+
+    db = NS(_query=rechazar, _write_query=Mock())
+    flow = CopiativosFlow(db)
+    adapter = NS(_bot=NS(send_message=AsyncMock()))
+    query = NS(from_user=NS(id=ACTOR), answer=AsyncMock(), message=NS(message_thread_id=None))
+    asyncio.run(flow.callback(adapter, query, 'cv:start', dict(chat_id=ACTOR, chat_type='private')))
+    assert 'no tiene permiso' in adapter._bot.send_message.await_args.kwargs['text']
+    assert not flow.states
+    db._write_query.assert_not_called()
+
+
+def test_copiativos_es_la_ultima_consulta_de_arca():
+    assert [callback for _, _, callback in ARCA_CONSULTAS[-4:]] == [
+        'om:arca_libros', 'pi:ddjj', 'pi:f931', 'cv:start',
+    ]
+
+
+@pytest.mark.parametrize(('importe', 'esperado'), [
+    ('1234.50', '$ 1.234,50'),
+    ('-12345.01', '-$ 12.345,01'),
+    ('1234567.5', '$ 1.234.567,50'),
+    ('1.005', '$ 1,01'),
+    ('-1.005', '-$ 1,01'),
+    ('9007199254740993.10', '$ 9.007.199.254.740.993,10'),
+])
+def test_vista_previa_muestra_pesos_como_en_el_panel(importe, esperado):
+    caso = RESULTADO['casos'][1]
+    fila = dict(caso['muestra'][0], importe_ars=importe)
+    mensajes = _mensajes(dict(estado='completa', casos=[dict(caso, muestra=[fila])]))
+    assert f' · {esperado} · ' in mensajes[-1]
+
+
+def test_mensajes_conservan_casos_sin_libro_y_respetan_el_limite_de_telegram():
+    casos = [dict(RESULTADO['casos'][0], contribuyente=f'Sintético {n} ' + 'á🙂' * 100)
+             for n in range(120)]
+    mensajes = _mensajes(dict(estado='sin_libros', casos=casos))
+    assert 'No encontramos libros verificables' in mensajes[0]
+    assert all(0 < len(m.encode('utf-16-le')) <= 7200 for m in mensajes)
+    assert sum(m.count('No pudimos verificar la última presentación.') for m in mensajes) == 120
+
+
+@pytest.mark.parametrize('origen', ['https://127.0.0.1:8000', 'http://192.0.2.10:8000', 'http://127.0.0.1:8000/otra'])
+def test_transporte_no_envia_boleto_fuera_de_ruta(origen):
+    with pytest.raises(ValueError, match='origen_copiativos_invalido'):
+        _consultar(origen, str(UUID(LLAVE)))
+
+
+def test_pdf_sale_solo_tras_aceptar_y_se_reintenta_la_entrega():
+    from base64 import b64encode
+    from plugins.platforms.telegram.copiativos_flow import Seleccion
+
+    llamadas = []
+    pdf = b"%PDF-1.7\nprueba sintetica"
+    excel = b"PK\x03\x04 excel sintetico"
+    portal = NS(_write_query=Mock(return_value=[{"ticket": LLAVE}]))
+
+    def consultar(_, ticket, *, impresion):
+        assert impresion is True and ticket == LLAVE
+        llamadas.append(ticket)
+        if len(llamadas) == 1:
+            return dict(clave=LLAVE, secuencia=7, paginas=1, desde=4, hasta=4)
+        return dict(codigo="confirmada", pdf=b64encode(pdf).decode("ascii"), excel=b64encode(excel).decode("ascii"))
+
+    flow = CopiativosFlow(portal, consultar=consultar)
+    bot = NS(send_message=AsyncMock(), send_document=AsyncMock(side_effect=[OSError("envío fallido"), None, None]))
+    adapter = NS(_bot=bot)
+    key = flow._key(ACTOR, None, ACTOR)
+    state = Seleccion("inicio", time.monotonic(), "opciones",
+                      elegido=dict(id_contribuyente=411, libro="ventas", periodo="09/2026", contribuyente="QA"))
+    state.casos = (state.elegido,)
+    flow.states[key] = state
+
+    async def tocar(data, actor=ACTOR):
+        query = NS(from_user=NS(id=actor), answer=AsyncMock(), message=NS(message_thread_id=None))
+        await flow.callback(adapter, query, data, dict(chat_id=ACTOR, chat_type="private"))
+        return query
+
+    async def prueba():
+        await tocar("cv:pdf:inicio")
+        assert "Folios 4 a 4" in bot.send_message.await_args.kwargs["text"]
+        boton = _boton(bot.send_message.await_args.kwargs["reply_markup"], "cv:aceptar:")
+        bot.send_document.assert_not_awaited()
+        await tocar(boton, ACTOR + 1)
+        assert len(llamadas) == 1
+        await tocar(boton)
+        boton_reintento = _boton(bot.send_message.await_args.kwargs["reply_markup"], "cv:aceptar:")
+        await tocar(boton)
+        assert len(llamadas) == 2
+        await tocar(boton_reintento)
+        assert len(llamadas) == 3
+        assert "Se guardan el PDF definitivo y el Excel editable" in bot.send_message.await_args_list[0].kwargs["text"]
+        enviados = [(c.kwargs["document"].filename, c.kwargs["document"].input_file_content)
+                    for c in bot.send_document.await_args_list]
+        # El primer envío falló con el PDF; el reintento entrega el PDF y el Excel editable.
+        assert enviados[1:] == [("copiativo-iva.pdf", pdf), ("copiativo-iva.xlsx", excel)]
+        assert bot.send_document.await_count == 3
+        sqls = [x.args[0] for x in portal._write_query.call_args_list]
+        assert all("fn_copiativos_telegram_impresion" in sql for sql in sqls)
+        assert sqls[1] == sqls[2]
+        assert sqls[0] != sqls[1]
+
+    asyncio.run(prueba())
+
+
+def test_excel_solo_y_letra_elegida_no_envian_pdf():
+    # Codex2 (3912): el Excel sale sin PDF definitivo ni folios; la letra elegida viaja en el pedido.
+    from base64 import b64encode
+    from plugins.platforms.telegram.copiativos_flow import Seleccion
+
+    excel = b"PK\x03\x04 excel sintetico"
+    pedidos = []
+    portal = NS(_write_query=Mock(side_effect=lambda sql: pedidos.append(sql) or [{"ticket": LLAVE}]))
+    respuestas = [dict(clave=LLAVE, secuencia=7, paginas=1, desde=4, hasta=4, letra=7),
+                  dict(codigo="excel_generado", excel=b64encode(excel).decode("ascii"))]
+    flow = CopiativosFlow(portal, consultar=lambda _, ticket, *, impresion: respuestas.pop(0))
+    bot = NS(send_message=AsyncMock(), send_document=AsyncMock())
+    adapter = NS(_bot=bot)
+    key = flow._key(ACTOR, None, ACTOR)
+    state = Seleccion("inicio", time.monotonic(), "opciones",
+                      elegido=dict(id_contribuyente=411, libro="ventas", periodo="09/2026", contribuyente="QA"))
+    state.casos = (state.elegido,)
+    flow.states[key] = state
+
+    async def tocar(data):
+        query = NS(from_user=NS(id=ACTOR), answer=AsyncMock(), message=NS(message_thread_id=None))
+        await flow.callback(adapter, query, data, dict(chat_id=ACTOR, chat_type="private"))
+
+    async def prueba():
+        def boton(prefijo):
+            return _boton(bot.send_message.await_args.kwargs["reply_markup"], prefijo)
+
+        await tocar("cv:letra:inicio")
+        assert "Letra: 6 puntos." in bot.send_message.await_args.kwargs["text"]
+        await tocar(boton("cv:letra:"))
+        assert "Letra: 7 puntos." in bot.send_message.await_args.kwargs["text"]
+        await tocar(boton("cv:xls:"))
+        import base64, json, re
+        literal = re.search(r"decode\('([A-Za-z0-9+/=]+)','base64'\)", pedidos[0]).group(1)
+        assert json.loads(base64.b64decode(literal)) == {
+            "id_contribuyente": 411, "libro": "ventas", "periodo": "2026-09", "accion": "excel", "letra": 7}
+        texto = bot.send_message.await_args.kwargs["text"]
+        assert "Sólo el Excel editable" in texto and "no se guarda el PDF definitivo" in texto
+        assert "Numeración 4 a 4" in texto and "letra 7" in texto
+        await tocar(boton("cv:aceptar:"))
+        enviados = [c.kwargs["document"].filename for c in bot.send_document.await_args_list]
+        assert enviados == ["copiativo-iva.xlsx"]
+        # Ocho toques vuelven a «la del libro»: el pedido no lleva letra.
+        state.stage = "opciones"
+        await flow._menu_libro(adapter, ACTOR, state)
+        for _ in range(6):
+            await tocar(boton("cv:letra:"))
+        assert "Letra: la del libro." in bot.send_message.await_args.kwargs["text"]
+
+    asyncio.run(prueba())

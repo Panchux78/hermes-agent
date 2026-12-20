@@ -573,6 +573,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if portal_executor is not None:
             portal_kwargs["executor"] = portal_executor
         self._portal_iva_flow = PortalIvaFlow(**portal_kwargs)
+        from plugins.platforms.telegram.copiativos_flow import CopiativosFlow
+        self._copiativos_flow = CopiativosFlow(self._portal_iva_flow)
         self._vencimientos_flow = VencimientosFlow(
             runtime_python=runtime_python
         )
@@ -5041,6 +5043,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         vep_mes = getattr(self, "_vep_mes_flow", None)
         if vep_mes is not None and not data.startswith("vm:") and cb["chat_type"] == "private":
             vep_mes.cancelar_entrada(query.from_user.id, query.message)
+        copiativos = getattr(self, '_copiativos_flow', None)
+        if data.startswith('cv:'):
+            if copiativos is not None and await self._callback_authorized(query, cb, 'No estás autorizado para consultar Copiativos de IVA.'):
+                await copiativos.callback(self, query, data, cb)
+            return
+        if cb['chat_type'] == 'private' and copiativos is not None:
+            copiativos.cancelar_menu(cb['chat_id'], getattr(query.message, 'message_thread_id', None), query.from_user.id)
         facturacion = getattr(self, '_facturacion_flow', None)
         if data.startswith('fe:'):
             if facturacion is not None and await self._callback_authorized(query,cb,'No estás autorizado para revisar facturación.'):
@@ -6967,6 +6976,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             presentadas = getattr(self, '_comarb_presentadas_flow', None)
             if presentadas is not None:
                 presentadas.cancel_pending(msg.chat_id, getattr(msg, 'message_thread_id', None), str(msg.from_user.id))
+            copiativos = getattr(self, '_copiativos_flow', None)
+            if copiativos is not None:
+                copiativos.cancelar_menu(msg.chat_id, getattr(msg, 'message_thread_id', None), msg.from_user.id)
             await self._reply_operational_menu(msg, getattr(context, 'bot', None) or self._bot)
             return
         # ContaBot: puente de CAPTCHA y flujos sólo para un mensaje con chat y remitente

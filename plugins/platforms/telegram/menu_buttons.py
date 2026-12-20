@@ -19,6 +19,7 @@ ARCA_CONSULTAS = (
     ('📚', 'Libros IVA', 'om:arca_libros'),
     ('🧾', 'DDJJ IVA a Excel', 'pi:ddjj'),
     ('🧾', 'DDJJ F.931 a Excel', 'pi:f931'),
+    ('📖', 'Copiativos de IVA', 'cv:start'),
 )
 ARCA_PREPARAR = (
     ('🧾', 'Portal IVA', 'pp:lote'),
