@@ -549,6 +549,40 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
                                  timeout=timeout)
 
 
+def router_pdf_ingress_verb(runner, loop):
+    """Local control for the Telegram intake that can execute the accounting PDF router."""
+    def handler(params: dict) -> dict:
+        action = params.get("action", "status")
+        if action not in {"status", "pause", "resume"}:
+            raise ValueError("router_pdf_action_invalid")
+        adapters = [adapter for adapter in runner.adapters.values()
+                    if hasattr(adapter, "router_pdf_ingress_status")]
+        if len(adapters) != 1:
+            raise RuntimeError("router_pdf_adapter_not_unique")
+        adapter = adapters[0]
+
+        async def invoke():
+            if action == "pause":
+                return await adapter.pause_router_pdf_ingress()
+            if action == "resume":
+                return await adapter.resume_router_pdf_ingress()
+            return adapter.router_pdf_ingress_status()
+
+        future = asyncio.run_coroutine_threadsafe(invoke(), loop)
+        try:
+            result = future.result(timeout=45.0 if action != "status" else 5.0)
+        except TimeoutError:
+            return {"pending": True, "action": action}
+        return {"action": action, **result}
+
+    return handler
+
+
+def router_pdf_ingress(home: Path, action: str = "status", *,
+                       timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
+    return query_gateway_control(home, "router-pdf-ingress", params={"action": action}, timeout=timeout)
+
+
 def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dict[str, Any]]:
     """Ask the multiplexer serving ``home`` to reconcile ``profiles/`` now (hot-serve a created profile,
     unroute a deleted one). Returns its ``{"served_profiles", "added", "removed", ...}`` answer, or None

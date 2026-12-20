@@ -273,7 +273,7 @@ class BatchPdfXlsxFlow:
                         await query.edit_message_text(f"Sigo trabajando en el lote ({int(counts)} segundos)…", reply_markup=cancel)
                         return
                     current, total = counts.split("/", 1)
-                    label = "Procesando PDF" if phase == "processing" else "Preparando XLSX"
+                    label = "Procesando partes" if phase == "processing" else "Preparando XLSX"
                     await query.edit_message_text(f"{label} {current} de {total}…", reply_markup=cancel)
                 except Exception:
                     return
@@ -299,6 +299,7 @@ class BatchPdfXlsxFlow:
                         text += f"\n{unsent} archivo(s) guardados no se pudieron enviar; quedaron para revisión."
                     await query.edit_message_text(text, reply_markup=self._confirmation_keyboard(batch_id))
                     return True
+            status = await self._status(key, batch_id, user_id, str(chat_id))
             outputs = result.get("outputs") if isinstance(result.get("outputs"), list) else []
             await query.edit_message_text(f"Lote procesado. Entregando {len(outputs)} archivo(s)…")
             delivered = 0
@@ -309,7 +310,10 @@ class BatchPdfXlsxFlow:
                 if already_delivered:
                     delivered += 1
                 else:
-                    delivery = await adapter.send_document(chat_id=str(chat_id), file_path=str(path), file_name=PdfXlsxFlow._delivery_filename(path), caption=f"{output.get('document_count', 0)} resumen(es), {output.get('row_count', 0)} movimiento(s).", metadata={"thread_id": thread_id} if thread_id is not None else None)
+                    caption = ("Conversión incompleta: el saldo inicial más los movimientos no coincide con el saldo final."
+                               if output.get("conversion_incomplete") is True else
+                               f"{output.get('document_count', 0)} resumen(es), {output.get('row_count', 0)} movimiento(s).")
+                    delivery = await adapter.send_document(chat_id=str(chat_id), file_path=str(path), file_name=PdfXlsxFlow._delivery_filename(path), caption=caption, metadata={"thread_id": thread_id} if thread_id is not None else None)
                     if not delivery.success:
                         await query.edit_message_text("El lote se procesó, pero no pude entregar todos los Excel. Podés volver a tocar Procesar para reintentar los pendientes.", reply_markup=self._confirmation_keyboard(batch_id))
                         return True
@@ -325,9 +329,12 @@ class BatchPdfXlsxFlow:
                 reason_code="pdf_sin_salida",
                 reason_text="El PDF no quedó asociado a un Excel consolidado.",
             )
+            incomplete = any(output.get("conversion_incomplete") is True for output in outputs)
             await query.edit_message_text(
                 f"Listo. Se entregaron {delivered} archivo(s). "
                 f"Agregados en este intento: {added}; ya entregados: {delivered-added}."
+                + (" Atención: el saldo inicial más los movimientos no coincide con el saldo final en al menos un documento."
+                   if incomplete else "")
             )
             return True
         if data.startswith("bx:c:"):
@@ -416,7 +423,7 @@ class BatchPdfXlsxFlow:
 
     @staticmethod
     def _output_matches_document(output: dict[str, Any], document: dict[str, Any]) -> bool:
-        account_key = str(document.get("account_key") or "unknown")
+        account_key = str(document.get("group_account_key") or document.get("account_key") or "unknown")
         alias = "general" if account_key == "unknown" else (
             "cuenta-" + hashlib.sha256(account_key.encode()).hexdigest()[:8]
         )
@@ -426,6 +433,21 @@ class BatchPdfXlsxFlow:
             and str(output.get("currency")) == str(document.get("currency"))
             and str(output.get("account_alias")) == alias
         )
+
+    @staticmethod
+    def _document_rows(status: dict[str, Any], document: dict[str, Any]) -> int:
+        part = document.get("document_part")
+        sha256 = document.get("sha256")
+        processed = status.get("processed_documents")
+        if sha256 is not None and isinstance(processed, dict):
+            key = str(sha256) + (f"#{part}" if part is not None else "")
+            current = processed.get(key)
+            if isinstance(current, dict) and isinstance(current.get("rows_ok"), int):
+                return current["rows_ok"]
+        rows = document.get("rows_ok")
+        if isinstance(rows, int):
+            return rows
+        raise RuntimeError("BATCH_HISTORY_DOCUMENT_COUNT_INVALID")
 
     async def _history_finish_output(
         self, run: RunHandle | None, items: dict[str, dict[str, Any]], status: dict[str, Any],
@@ -449,38 +471,55 @@ class BatchPdfXlsxFlow:
         matched = [doc for doc in documents if isinstance(doc, dict) and self._output_matches_document(output, doc)]
         if not matched:
             raise RuntimeError("BATCH_HISTORY_GROUP_EMPTY")
-        # #148: el consolidado pertenece al lote entero: se registra una vez por
-        # corrida, no una vez por cada PDF que incluye.
-        if any(item.get("estado") == "en_curso"
-               for item in (items.get(Path(str(doc.get("member_name", ""))).as_posix()[:255]) for doc in matched)
-               if item is not None):
-            await self.history.attach_run(
-                run, contributor_id=int(matched[0]["id_contribuyente"]),
-                output=path, output_relative=relative, rol="entregable", libro="consolidado",
-            )
+        # #148: cada consolidado se adjunta una vez a la corrida, no una vez por PDF.
+        await self.history.attach_run(
+            run, contributor_id=int(matched[0]["id_contribuyente"]),
+            output=path, output_relative=relative, rol="entregable", libro="consolidado",
+        )
         for document in matched:
             reference = Path(str(document.get("member_name", ""))).as_posix()[:255]
             item = items.get(reference)
             if item is None or item.get("estado") != "en_curso":
                 continue
+            expected = {
+                str(candidate.get("document_part") or "") for candidate in documents
+                if isinstance(candidate, dict)
+                and Path(str(candidate.get("member_name", ""))).as_posix()[:255] == reference
+            }
+            part = str(document.get("document_part") or "")
+            rows_by_part = item.setdefault("_rows_by_part", {})
+            rows_by_part[part] = self._document_rows(status, document)
+            incomplete_by_part = item.setdefault("_incomplete_by_part", {})
+            incomplete_by_part[part] = incomplete_by_part.get(part, False) or output.get("conversion_incomplete") is True
+            previous_by_part = item.setdefault("_previous_by_part", {})
+            previous_by_part[part] = previous_by_part.get(part, True) and already_delivered
+            periods_by_part = item.setdefault("_periods_by_part", {})
+            periods_by_part[part] = str(document.get("period", "")).replace("/", "-") or None
+            if set(rows_by_part) != expected:
+                continue
+            incomplete = any(incomplete_by_part.get(candidate, False) for candidate in expected)
+            previous = all(previous_by_part.get(candidate, False) for candidate in expected)
+            periods = {periods_by_part.get(candidate) for candidate in expected}
             await self.history.finish_item(
-                run, int(item["id_item"]), state="completado",
-                reason_code=("ya_entregado_intento_anterior" if already_delivered else "archivo_entregado"),
+                run, int(item["id_item"]), state="incompleto" if incomplete else "completado",
+                reason_code=("saldos_no_cierran" if incomplete else "ya_entregado_intento_anterior" if previous else "archivo_entregado"),
                 reason_text=(
-                    f"El resultado ya había sido entregado en un intento anterior al {run.attempt}."
-                    if already_delivered else "El PDF quedó incluido en el Excel consolidado entregado."
+                    "El PDF quedó incluido en los Excel consolidados, pero la cadena de saldos no cierra en al menos uno."
+                    if incomplete else
+                    f"Los resultados ya habían sido entregados en un intento anterior al {run.attempt}."
+                    if previous else "El PDF quedó incluido en los Excel consolidados entregados."
                 ),
                 effects=[
-                    {"codigo": "convertir", "realizado": not already_delivered,
-                     "detalle": "El resultado se reutilizó sin repetir la conversión." if already_delivered else "Conversión incluida en el consolidado."},
-                    {"codigo": "entregar", "realizado": not already_delivered,
-                     "detalle": "Ya entregado en un intento anterior." if already_delivered else "Telegram confirmó la entrega."},
+                    {"codigo": "convertir", "realizado": not previous,
+                     "detalle": "Los resultados se reutilizaron sin repetir la conversión." if previous else "Conversión incluida en los consolidados."},
+                    {"codigo": "entregar", "realizado": not previous,
+                     "detalle": "Ya entregados en un intento anterior." if previous else "Telegram confirmó las entregas."},
                 ],
                 contributor_id=int(document["id_contribuyente"]),
-                period=str(document.get("period", "")).replace("/", "-") or None,
-                delivered_count=int(document.get("rows_ok", output.get("row_count", 0)) or 0),
+                period=periods.pop() if len(periods) == 1 else None,
+                delivered_count=sum(rows_by_part.get(candidate, 0) for candidate in expected),
             )
-            item["estado"] = "completado"
+            item["estado"] = "incompleto" if incomplete else "completado"
 
     async def _history_finish_open_items(
         self, run: RunHandle | None, items: dict[str, dict[str, Any]], *, state: str,
@@ -665,7 +704,7 @@ class BatchPdfXlsxFlow:
             period_start = group.get("period_start") or (periods[0] if periods else "sin período")
             period_end = group.get("period_end") or (periods[-1] if periods else period_start)
             span = str(period_start) if period_start == period_end else f"{period_start} a {period_end}"
-            pdf_count = int(group.get("pdf_count") or 0)
+            pdf_count = int(group.get("source_pdf_count") or group.get("pdf_count") or 0)
             pdf_label = "PDF" if pdf_count == 1 else "PDFs"
             lines.append(f"{group.get('contributor_name')} — {group.get('entity_name')}: {pdf_count} {pdf_label}, {group.get('currency')}, {span}")
             if group.get("account_count", 1) > 1:
