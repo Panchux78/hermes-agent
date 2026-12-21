@@ -56,7 +56,10 @@ def _en_lote(flow, ids):
 
 
 def test_boton_en_preparar_con_el_nombre_del_panel():
-    assert ARCA_PREPARAR[-1] == ('📈', 'Recategorización de Monotributo', 'rm:lote')
+    boton = ('📈', 'Recategorización de Monotributo', 'rm:lote')
+    assert [entrada for entrada in ARCA_PREPARAR if entrada[2] == 'rm:lote'] == [boton]
+    callbacks = [callback for _, _, callback in ARCA_PREPARAR]
+    assert callbacks.index('fe:start') < callbacks.index('rm:lote') < callbacks.index('cv:start')
     assert ('arca_preparar', 'Recategorización de Monotributo') in MENU_ALIGNMENT_PADDING
     assert organismo_prefijo('rm') == 'ARCA'
 
