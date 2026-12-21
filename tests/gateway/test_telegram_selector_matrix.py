@@ -446,6 +446,39 @@ def test_apoc_nov27_partial_duplicates_and_unreplied_text_in_one_session(monkeyp
 
     asyncio.run(scenario())
 
+
+def test_vep_recientes_identifican_y_reabren_dos_consultas(monkeypatch, tmp_path):
+    h = Harness(monkeypatch, tmp_path, next(entry for entry in ENTRIES if entry.key == 'vep'))
+    datos = [{'cid': 71, 'nombre': 'Cliente Uno'}, {'cid': 72, 'nombre': 'Cliente Dos'}]
+    recientes = [
+        {'id': 29, 'mes': '2026-12', 'contribuyentes': [datos[1]], 'total': 1},
+        {'id': 28, 'mes': '2026-12', 'contribuyentes': [datos[0]], 'total': 1},
+        {'id': 27, 'mes': '2026-12', 'contribuyentes': datos, 'total': 2},
+        {'id': 26, 'mes': '2026-12', 'contribuyentes': [], 'total': 1},
+        {'id': 25, 'mes': '2026-12'},
+    ]
+    operar = h.vep_operation
+    h.vep_operation = lambda accion, data: recientes if accion == 'recientes' else operar(accion, data)
+
+    async def scenario():
+        await h.click('vm:start')
+        botones_vep = {b.callback_data: b.text for fila in h.messages[-1][1].inline_keyboard for b in fila}
+        assert {accion: texto for accion, texto in botones_vep.items() if accion.startswith('vm:ver:')} == {
+            'vm:ver:29:0': 'Cliente Dos · 2026-12 · Consulta #29',
+            'vm:ver:28:0': 'Cliente Uno · 2026-12 · Consulta #28',
+            'vm:ver:27:0': 'Cliente Uno y 1 más · 2026-12 · Consulta #27',
+            'vm:ver:26:0': 'Contribuyente no disponible · 2026-12 · Consulta #26',
+            'vm:ver:25:0': 'Sin contribuyente registrado · 2026-12 · Consulta #25',
+        }
+        for ident in (29, 28):
+            await h.click(f'vm:ver:{ident}:0')
+            h.flow.resultado.assert_awaited_once()
+            assert h.flow.resultado.await_args.args[1:] == (42, ident, 0)
+            h.flow.resultado.reset_mock()
+
+    asyncio.run(scenario())
+
+
 # Each public menu leaf has exactly one of the two classifications. Some
 # entries intentionally have more than one selector route under their button.
 EXCLUDED = {

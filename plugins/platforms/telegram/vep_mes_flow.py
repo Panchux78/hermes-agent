@@ -47,7 +47,18 @@ class VepMesFlow:
         recientes=await self.operar(actor,'recientes')
         cfg=await self.operar(actor,'config')
         opciones=[('Elegir mes','mes'),('Consultar ARCA','buscar')]
-        opciones.extend((f"{r['mes']} · Consulta #{r['id']}",f"ver:{r['id']}:0") for r in recientes[:5])
+        for reciente in recientes[:5]:
+            contribuyentes = reciente.get('contribuyentes') or []
+            if contribuyentes:
+                identidad = contribuyentes[0]['nombre']
+                if len(contribuyentes) > 1:
+                    identidad += f" y {len(contribuyentes) - 1} más"
+            elif reciente.get('total'):
+                identidad = 'Contribuyente no disponible'
+            else:
+                identidad = 'Sin contribuyente registrado'
+            opciones.append((f"{identidad} · {reciente['mes']} · Consulta #{reciente['id']}",
+                             f"ver:{reciente['id']}:0"))
         if cfg['editable']:
             opciones.append(('Preferencias del estudio','config'))
         await msg.reply_text(f"VEP del mes · {s['mes']}",reply_markup=botones(opciones))
