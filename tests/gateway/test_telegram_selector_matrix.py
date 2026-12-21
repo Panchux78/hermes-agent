@@ -78,7 +78,7 @@ ENTRIES = (
     Entry('mis-comprobantes', ARCA, 'pi:mc', 'portal_iva', 'pi'),
     Entry('libros-excel', ARCA, 'om:arca_libros', 'portal_iva', 'pi', 'varios', submenu='pi:lote'),
     Entry('libros-csv', ARCA, 'om:arca_libros', 'portal_iva', 'pi', submenu='pi:descargar'),
-    Entry('copiativos', ARCA, 'cv:start', 'copiativos', 'cv', 'casillas'),
+    Entry('copiativos', 'arca_preparar', 'cv:start', 'copiativos', 'cv', 'casillas'),
     Entry('ddjj-iva', ARCA, 'pi:ddjj', 'portal_iva', 'pi'),
     Entry('f931', ARCA, 'pi:f931', 'portal_iva', 'pi', 'varios'),
     Entry('preparar-portal-iva', 'arca_preparar', 'pp:lote', 'pp', 'pp', 'casillas'),

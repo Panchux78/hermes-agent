@@ -19,7 +19,6 @@ ARCA_CONSULTAS = (
     ('📚', 'Libros IVA', 'om:arca_libros'),
     ('🧾', 'DDJJ IVA a Excel', 'pi:ddjj'),
     ('🧾', 'DDJJ F.931 a Excel', 'pi:f931'),
-    ('📖', 'Copiativos de IVA', 'cv:start'),
 )
 ARCA_PREPARAR = (
     ('🧾', 'Portal IVA', 'pp:lote'),
@@ -29,6 +28,7 @@ ARCA_PREPARAR = (
     ('📝', 'Borrador IVA e IIBB', 'pa:uno'),
     ('📄', 'Facturación electrónica', 'fe:start'),
     ('📈', 'Recategorización de Monotributo', 'rm:lote'),  # #341
+    ('📖', 'Copiativos de IVA', 'cv:start'),
 )
 # página -> (página anterior, botones). «main» suma Administración y Ayuda según quién mira.
 MENU_PAGINAS = {

@@ -82,7 +82,7 @@ def test_botonera_nativa_conserva_persona_periodo_y_rechaza_repeticion(monkeypat
         return adapter._bot.send_message.await_args.kwargs['reply_markup']
 
     async def caso():
-        inicio = _boton(TelegramAdapter._menu_panel_keyboard('arca_consultar'), 'cv:start')
+        inicio = _boton(TelegramAdapter._menu_panel_keyboard('arca_preparar'), 'cv:start')
         await tocar(inicio, 1, chat=-20, tipo='group')
         await tocar(inicio, 2, thread=2)
         adapter._bot.send_message.assert_not_awaited()
@@ -135,10 +135,14 @@ def test_denegacion_no_carga_cartera_ni_emite_boleto():
     db._write_query.assert_not_called()
 
 
-def test_copiativos_es_la_ultima_consulta_de_arca():
-    assert [callback for _, _, callback in ARCA_CONSULTAS[-4:]] == [
-        'om:arca_libros', 'pi:ddjj', 'pi:f931', 'cv:start',
+def test_copiativos_es_la_ultima_entrada_de_arca_preparar():
+    from plugins.platforms.telegram.menu_buttons import ARCA_PREPARAR
+
+    assert [callback for _, _, callback in ARCA_CONSULTAS[-3:]] == [
+        'om:arca_libros', 'pi:ddjj', 'pi:f931',
     ]
+    assert all(callback != 'cv:start' for _, _, callback in ARCA_CONSULTAS)
+    assert ARCA_PREPARAR[-1] == ('📖', 'Copiativos de IVA', 'cv:start')
 
 
 @pytest.mark.parametrize(('importe', 'esperado'), [
