@@ -169,6 +169,15 @@ def test_mensajes_conservan_casos_sin_libro_y_respetan_el_limite_de_telegram():
     assert sum(m.count('No pudimos verificar la última presentación.') for m in mensajes) == 120
 
 
+def test_comprobacion_guardada_indica_como_volver_a_consultar():
+    caso = dict(RESULTADO['casos'][0], estado='no_presentado',
+                motivo='Comprobación guardada el 02/11/2026 10:30 (hora argentina). Un intento posterior falló.')
+    texto = ' '.join(_mensajes(dict(estado='sin_libros', casos=[caso])))
+    assert 'Comprobación guardada el 02/11/2026 10:30' in texto
+    assert 'Un intento posterior falló.' in texto
+    assert 'ARCA › Consultar › Libros IVA' in texto
+
+
 @pytest.mark.parametrize('origen', ['https://127.0.0.1:8000', 'http://192.0.2.10:8000', 'http://127.0.0.1:8000/otra'])
 def test_transporte_no_envia_boleto_fuera_de_ruta(origen):
     with pytest.raises(ValueError, match='origen_copiativos_invalido'):
