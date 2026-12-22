@@ -498,6 +498,20 @@ def test_router_failure_messages_are_readable_and_do_not_expose_internal_codes(r
     assert "router" not in message.lower()
 
 
+@pytest.mark.parametrize("original_not_saved", [False, True])
+def test_comafi_pending_notice_points_to_contributors_without_claiming_custody(original_not_saved):
+    error = ConversionFailure("BLOCKED", "ROUTER_CONTRIBUTOR_COMAFI_PENDIENTE", "run",
+                              original_not_saved=original_not_saved)
+    message = PdfXlsxFlow._failure_message(error)
+
+    assert "El PDF quedó pendiente de identificar." in message
+    assert "Revisá en Contribuyentes" in message
+    assert "administrador de tu estudio" in message
+    assert "ROUTER_" not in message
+    assert "Documentos" not in message
+    assert ("quedó en la recepción para revisión" in message) is original_not_saved
+
+
 def test_real_pipeline_stages_are_reported_to_telegram(monkeypatch, tmp_path):
     async def scenario():
         flow = PdfXlsxFlow(project_dir=tmp_path)
