@@ -54,6 +54,13 @@ def _consultar(origen, ticket, impresion=False):
     except HTTPError as exc:
         with exc:
             if exc.code == 422:
+                if impresion:
+                    try:
+                        motivo = json.loads(exc.read(4096)).get('detail')
+                    except (ValueError, AttributeError):
+                        motivo = None
+                    if isinstance(motivo, str) and motivo.startswith('El PDF con letra '):
+                        return {'estado': 'pdf_no_cabe', 'motivo': motivo}
                 return {'estado': 'rango'}
             if exc.code in (403, 404):
                 return {'estado': 'sin_permiso'}
@@ -369,6 +376,11 @@ class CopiativosFlow:
             salida = {}
         if self.states.get(clave) is not state:
             return
+        if accion == 'pdf' and salida.get('estado') == 'pdf_no_cabe':
+            state.stage = 'opciones'
+            await self._enviar(adapter, chat, salida['motivo'])
+            await self._menu_libro(adapter, chat, state)
+            return
         if accion != 'aceptar' and salida.get('clave'):
             state.oferta, state.stage = salida['clave'], 'aceptar'
             if accion == 'cfg':
@@ -376,9 +388,9 @@ class CopiativosFlow:
                 texto = f"Último folio: {base if base is not None else 'sin numeración'} → {nuevo if nuevo is not None else 'sin numeración'}."
                 boton = 'Confirmar configuración'
             elif accion == 'xls':
-                rango = (f"Numeración {salida['desde']} a {salida['hasta']}." if salida.get('desde')
+                rango = (f"Numeración desde {salida['desde']} al imprimir." if salida.get('desde')
                          else 'Sin numeración.')
-                texto = (f"Presentación {salida['secuencia']}. {salida['paginas']} páginas con letra {salida.get('letra')}. "
+                texto = (f"Presentación {salida['secuencia']}. Letra inicial de {salida.get('letra')} puntos. "
                          f"{rango} Sólo el Excel editable: no se guarda el PDF definitivo ni cambia el último folio. "
                          "Después de imprimir, informá el último folio usado en Configurar folio.")
                 boton = 'Generar Excel'
@@ -452,7 +464,7 @@ def _detalle(caso):
     libro = {'compras': 'Compras', 'ventas': 'Ventas'}.get(caso['libro'], 'Libro')
     titulo = f"{_texto(caso['contribuyente'])} · {libro} · {caso['periodo']}"
     if caso['estado'] != 'disponible':
-        return f"{titulo}\n{_texto(caso.get('motivo')) or 'Libro pendiente de verificación.'}"
+        return f"{titulo}\n{_texto(caso.get('motivo'), 320) or 'Libro pendiente de verificación.'}"
     lineas = [titulo, f"{caso['cantidad']} comprobantes · Presentación {caso['secuencia']}."]
     if caso.get('condiciones_pendientes'):
         lineas.append(f"{caso['condiciones_pendientes']} condiciones de IVA pendientes.")
