@@ -59,7 +59,9 @@ def _consultar(origen, ticket, impresion=False):
                         motivo = json.loads(exc.read(4096)).get('detail')
                     except (ValueError, AttributeError):
                         motivo = None
-                    if isinstance(motivo, str) and motivo.startswith('El PDF con letra '):
+                    if isinstance(motivo, str) and motivo.startswith((
+                        'El PDF con letra ', 'El listado tiene datos que no pueden representarse en el formato acordado.',
+                    )):
                         return {'estado': 'pdf_no_cabe', 'motivo': motivo}
                 return {'estado': 'rango'}
             if exc.code in (403, 404):
@@ -399,6 +401,8 @@ class CopiativosFlow:
                 texto = (f"Presentación {salida['secuencia']}. {salida['paginas']} páginas con letra {salida.get('letra')}. "
                          f"{rango} Se guardan el PDF definitivo y el Excel editable.")
                 boton = 'Confirmar PDF definitivo'
+            if detalle_formato := _texto(salida.get('detalle_formato'), 180):
+                texto = f"{detalle_formato} {texto}"
             await self._enviar(adapter, chat, f"{self._nombre(elegido)}\n{texto}", self._teclado(state, (boton, 'aceptar')))
             return
         if salida.get('codigo') == 'confirmada':
@@ -464,7 +468,10 @@ def _detalle(caso):
     libro = {'compras': 'Compras', 'ventas': 'Ventas'}.get(caso['libro'], 'Libro')
     titulo = f"{_texto(caso['contribuyente'])} · {libro} · {caso['periodo']}"
     if caso['estado'] != 'disponible':
-        return f"{titulo}\n{_texto(caso.get('motivo'), 320) or 'Libro pendiente de verificación.'}"
+        motivo = _texto(caso.get('motivo'), 320) or 'Libro pendiente de verificación.'
+        if caso.get('estado') == 'no_presentado':
+            motivo += ' Volvé a comprobarlo desde ARCA › Consultar › Libros IVA.'
+        return f"{titulo}\n{motivo}"
     lineas = [titulo, f"{caso['cantidad']} comprobantes · Presentación {caso['secuencia']}."]
     if caso.get('condiciones_pendientes'):
         lineas.append(f"{caso['condiciones_pendientes']} condiciones de IVA pendientes.")
