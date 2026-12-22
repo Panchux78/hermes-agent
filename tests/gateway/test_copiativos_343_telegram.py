@@ -240,7 +240,7 @@ def test_excel_solo_y_letra_elegida_no_envian_pdf():
     excel = b"PK\x03\x04 excel sintetico"
     pedidos = []
     portal = NS(_write_query=Mock(side_effect=lambda sql: pedidos.append(sql) or [{"ticket": LLAVE}]))
-    respuestas = [dict(clave=LLAVE, secuencia=7, paginas=1, desde=4, hasta=4, letra=7),
+    respuestas = [dict(clave=LLAVE, secuencia=7, paginas=None, desde=4, hasta=None, letra=7),
                   dict(codigo="excel_generado", excel=b64encode(excel).decode("ascii"))]
     flow = CopiativosFlow(portal, consultar=lambda _, ticket, *, impresion: respuestas.pop(0))
     bot = NS(send_message=AsyncMock(), send_document=AsyncMock())
@@ -270,7 +270,7 @@ def test_excel_solo_y_letra_elegida_no_envian_pdf():
             "id_contribuyente": 411, "libro": "ventas", "periodo": "2026-09", "accion": "excel", "letra": 7}
         texto = bot.send_message.await_args.kwargs["text"]
         assert "Sólo el Excel editable" in texto and "no se guarda el PDF definitivo" in texto
-        assert "Numeración 4 a 4" in texto and "letra 7" in texto
+        assert "Numeración desde 4 al imprimir" in texto and "Letra inicial de 7 puntos" in texto
         await tocar(boton("cv:aceptar:"))
         enviados = [c.kwargs["document"].filename for c in bot.send_document.await_args_list]
         assert enviados == ["copiativo-iva.xlsx"]
@@ -282,3 +282,21 @@ def test_excel_solo_y_letra_elegida_no_envian_pdf():
         assert "Letra: la del libro." in bot.send_message.await_args.kwargs["text"]
 
     asyncio.run(prueba())
+
+
+def test_pdf_fuera_de_margen_permanece_en_opciones_sin_confirmar():
+    from plugins.platforms.telegram.copiativos_flow import Seleccion
+
+    motivo = 'El PDF con letra 9 no entra completo y legible en A4 apaisada. Elegí 8 puntos y volvé a preparar el PDF.'
+    portal = NS(_write_query=Mock(return_value=[{'ticket': LLAVE}]))
+    flow = CopiativosFlow(portal, consultar=lambda *args, **kwargs: {'estado': 'pdf_no_cabe', 'motivo': motivo})
+    bot = NS(send_message=AsyncMock(), send_document=AsyncMock())
+    adapter = NS(_bot=bot)
+    state = Seleccion('inicio', time.monotonic(), 'opciones',
+                      elegido=dict(id_contribuyente=411, libro='ventas', periodo='09/2026', contribuyente='QA'), letra=9)
+    flow.states[flow._key(ACTOR, None, ACTOR)] = state
+    query = NS(from_user=NS(id=ACTOR), answer=AsyncMock(), message=NS(message_thread_id=None))
+    asyncio.run(flow.callback(adapter, query, 'cv:pdf:inicio', dict(chat_id=ACTOR, chat_type='private')))
+    assert state.stage == 'opciones' and state.letra == 9 and state.oferta is None
+    assert any(call.kwargs.get('text') == motivo for call in bot.send_message.await_args_list)
+    bot.send_document.assert_not_awaited()
