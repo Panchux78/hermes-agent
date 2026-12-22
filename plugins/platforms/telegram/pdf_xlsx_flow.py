@@ -675,6 +675,8 @@ class PdfXlsxFlow:
             return error.cuota
         text = PdfXlsxFlow._business_failure_message(error)
         if getattr(error, "original_not_saved", False):
+            if error.reason == "ROUTER_CONTRIBUTOR_COMAFI_PENDIENTE":
+                return text + " El original quedó en la recepción para revisión."
             text += " " + ORIGINAL_NOT_SAVED_TEXT
         return text
 
@@ -687,7 +689,11 @@ class PdfXlsxFlow:
             "ROUTER_ROUTE_NOT_CONNECTED": "El formato fue reconocido y quedó preservado; su procesamiento aún no está habilitado.",
             "ROUTER_AMBIGUOUS": "El emisor o formato del documento requiere revisión.",
             "ROUTER_CONTRIBUTOR_NOT_RESOLVED": "No pude identificar con certeza a qué contribuyente pertenece el resumen.",
-            "ROUTER_CONTRIBUTOR_COMAFI_PENDIENTE": "El PDF quedó pendiente de identificar. Revisá el vínculo del titular con el estudio.",
+            "ROUTER_CONTRIBUTOR_COMAFI_PENDIENTE": (
+                "El PDF quedó pendiente de identificar. "
+                "Revisá en Contribuyentes que el titular esté dado de alta y habilitado para tu cartera. "
+                "Si no administrás la cartera, pedile al administrador de tu estudio que lo revise."
+            ),
             "ROUTER_BBVA_CIERRE_NO_VERIFICADO": "No pudimos verificar el saldo de cierre de una cuenta. El PDF quedó conservado para revisión.",
             "ROUTER_RESERVA_BANCARIA_OCUPADA": "No se pudo guardar el resultado por una contención temporal. El original sigue guardado. No hace falta enviarlo otra vez.",
             "ROUTER_QPDF_CHECK_FAILED": "El PDF está dañado o protegido con contraseña y no se pudo leer. Descargalo de nuevo del banco y volvé a mandarlo.",
