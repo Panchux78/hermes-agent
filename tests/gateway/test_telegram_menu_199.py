@@ -91,8 +91,8 @@ def test_la_ultima_fila_es_volver_y_cerrar_y_ninguna_pagina_queda_sin_salida():
 def test_administracion_va_antes_de_ayuda_y_solo_para_el_usuario_tecnico():
     tecnico = [visible(r[0].text) for r in TelegramAdapter._menu_panel_keyboard('main', show_administration=True).inline_keyboard]
     comun = [visible(r[0].text) for r in TelegramAdapter._menu_panel_keyboard('main').inline_keyboard]
-    assert tecnico == ['Organismos fiscales', 'Bancos', 'Herramientas', 'Administración', 'Ayuda']
-    assert comun == ['Organismos fiscales', 'Bancos', 'Herramientas', 'Ayuda']
+    assert tecnico == ['Organismos fiscales', 'Bancos', 'Contabilidad', 'Herramientas', 'Administración', 'Ayuda']
+    assert comun == ['Organismos fiscales', 'Bancos', 'Contabilidad', 'Herramientas', 'Ayuda']
 
 
 def test_solo_arca_muestra_etapas_y_no_hay_botones_que_no_llevan_a_nada():

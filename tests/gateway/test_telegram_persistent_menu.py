@@ -83,6 +83,12 @@ def test_menu_trigger_sends_the_inline_panel_without_dispatching_an_agent_turn(m
                 ],
                 [
                     {
+                        "text": "📊  Contabilidad",
+                        "callback_data": "om:contabilidad",
+                    },
+                ],
+                [
+                    {
                         "text": "🧰  Herramientas" + "\u200a" * 4 + "\u2800" * 7,
                         "callback_data": "om:herramientas",
                     },

@@ -575,6 +575,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._portal_iva_flow = PortalIvaFlow(**portal_kwargs)
         from plugins.platforms.telegram.copiativos_flow import CopiativosFlow
         self._copiativos_flow = CopiativosFlow(self._portal_iva_flow)
+
+        from plugins.platforms.telegram.hechos_contables_flow import HechosContablesFlow
+        self._hechos_contables_flow = HechosContablesFlow(self._portal_iva_flow)
         self._vencimientos_flow = VencimientosFlow(
             runtime_python=runtime_python
         )
@@ -963,6 +966,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 "Herramientas\n\n"
                 "Protegé o desbloqueá archivos PDF. Estas opciones no generan Excel."
             ),
+            "contabilidad": "Contabilidad\n\nRevisá los hechos de los libros IVA guardados.",
             "ayuda": "Ayuda\n\n¿Con qué necesitás ayuda?",
             "administracion": "Administración — acceso restringido",
         }
@@ -5048,8 +5052,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if copiativos is not None and await self._callback_authorized(query, cb, 'No estás autorizado para consultar Copiativos de IVA.'):
                 await copiativos.callback(self, query, data, cb)
             return
-        if cb['chat_type'] == 'private' and copiativos is not None:
-            copiativos.cancelar_menu(cb['chat_id'], getattr(query.message, 'message_thread_id', None), query.from_user.id)
+        hechos = getattr(self, '_hechos_contables_flow', None)
+        if data.startswith('hc:'):
+            if hechos is not None and await self._callback_authorized(query, cb, 'No estás autorizado para consultar Hechos contables.'):
+                await hechos.callback(self, query, data, cb)
+            return
+        if cb['chat_type'] == 'private':
+            for flujo in (copiativos, hechos):
+                if flujo is not None:
+                    flujo.cancelar_menu(cb['chat_id'], getattr(query.message, 'message_thread_id', None), query.from_user.id)
         facturacion = getattr(self, '_facturacion_flow', None)
         if data.startswith('fe:'):
             if facturacion is not None and await self._callback_authorized(query,cb,'No estás autorizado para revisar facturación.'):
@@ -6979,6 +6990,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             copiativos = getattr(self, '_copiativos_flow', None)
             if copiativos is not None:
                 copiativos.cancelar_menu(msg.chat_id, getattr(msg, 'message_thread_id', None), msg.from_user.id)
+
+            hechos = getattr(self, '_hechos_contables_flow', None)
+            if hechos is not None:
+                hechos.cancelar_menu(msg.chat_id, getattr(msg, 'message_thread_id', None), msg.from_user.id)
             await self._reply_operational_menu(msg, getattr(context, 'bot', None) or self._bot)
             return
         # ContaBot: puente de CAPTCHA y flujos sólo para un mensaje con chat y remitente
