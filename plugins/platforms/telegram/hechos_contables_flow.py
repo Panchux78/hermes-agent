@@ -263,7 +263,7 @@ class HechosContablesFlow:
             state.stage = 'modo'
             await query.answer()
             await self._enviar(adapter, chat, '¿Cómo querés tratar los pagos y cobros sin identificar?',
-                               self._teclado(state, ('Deudores y acreedores varios', 'B'),
+                               self._teclado(state, ('Deudores por ventas o Proveedores', 'B'),
                                               ('Ingresos y egresos a identificar', 'C'), ('Excluirlos', 'excluir')))
         elif state.stage == 'modo' and accion in ('B', 'C', 'excluir'):
             state.stage = 'consultando'
