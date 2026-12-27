@@ -103,9 +103,10 @@ class VepMesFlow:
             lineas.append(seccion + ' · ' + ' · '.join(str(x)[:100] for x in datos if x)[:530])
         opciones=[]
         # #346: una fila «Del mes» con importe y sin VEP vigente se puede generar, de a una.
-        for indice, f in enumerate(informe['filas']):
+        # Revisión 4732, hallazgo 2: el botón lleva la clave de la obligación, no la posición en la lista.
+        for f in informe['filas']:
             if f.get('generar') and any(f is visible for _, visible in entradas[pagina*6:pagina*6+6]):
-                opciones.append((f"Generar VEP · {str(f.get('impuesto'))[:24]} {f.get('periodo')}",f'gen:{jid}:{indice}'))
+                opciones.append((f"Generar VEP · {str(f.get('impuesto'))[:24]} {f.get('periodo')}",f"gen:{jid}:{f['generar']}"))
         if pagina:
             opciones.append(('Anterior',f'ver:{jid}:{pagina-1}'))
         if (pagina+1)*6<len(entradas):
@@ -173,18 +174,19 @@ class VepMesFlow:
             elif re.fullmatch(r'ver:\d+:\d+',accion):
                 _,jid,pagina=accion.split(':')
                 await self.resultado(msg,actor,int(jid),int(pagina))
-            elif re.fullmatch(r'gen:\d+:\d+',accion):
-                _,jid,indice=accion.split(':')
-                await self.generar(msg,actor,s,int(jid),int(indice))
+            elif re.fullmatch(r'gen:\d+:[0-9]{1,4}\|[0-9]{1,4}\|[0-9]{1,4}\|[0-9]{4}(-[0-9]{2})?\|[0-9]{1,4}',accion):
+                _,jid,obligacion=accion.split(':',2)
+                await self.generar(msg,actor,int(jid),obligacion)
             elif re.fullmatch(r'gver:\d+',accion):
-                await self.generacion(msg,actor,s,int(accion[5:]))
+                await self.generacion(msg,actor,int(accion[5:]))
             elif re.fullmatch(r'gent:\d+:[0-2]',accion):
                 _,gid,n=accion.split(':')
-                elegida=s.setdefault('vep',{}).setdefault(int(gid),{})
-                elegida['entidad']=cargar('contabot_vep_mes').ENTIDADES[int(n)]
-                await self.generacion(msg,actor,s,int(gid))
-            elif re.fullmatch(r'gok:\d+',accion):
-                await self.confirmar_generacion(msg,actor,s,int(accion[4:]))
+                await self.generacion(msg,actor,int(gid),int(n))
+            elif re.fullmatch(r'gok:\d+:[0-2]:[0-9a-f]{16}',accion):
+                _,gid,n,prefijo=accion.split(':')
+                await self.confirmar_generacion(msg,actor,int(gid),int(n),prefijo)
+            elif re.fullmatch(r'grel:\d+',accion):
+                await self.releer(msg,actor,int(accion[5:]))
             elif re.fullmatch(r'excel:\d+',accion):
                 await self.resultado(msg,actor,int(accion.split(':')[1]),0,True)
             elif accion=='config':
@@ -208,36 +210,34 @@ class VepMesFlow:
         except (RuntimeError,ValueError,KeyError):
             await msg.reply_text('No se pudo completar la consulta para tu estudio.',reply_markup=botones([('Volver','start')]))
 
-    async def generar(self,msg,actor,s,jid,indice):
-        """Vista previa de una fila: abre la consulta nueva o retoma la generación vigente de esa obligación."""
+    async def generar(self,msg,actor,jid,obligacion):
+        """Vista previa de una obligación: abre la consulta nueva o retoma la generación vigente de esa obligación.
+        Un incierto se devuelve tal cual: lo resuelve sólo su relectura propia (revisión 4732, hallazgo 4)."""
         motor=cargar('contabot_vep_mes')
         datos=await self.operar(actor,'leer',id=jid)
-        filas=(await asyncio.to_thread(motor.informe,datos,True))['filas']
-        fila=filas[indice] if indice<len(filas) else None
+        fila=await asyncio.to_thread(motor.buscar_obligacion,datos,obligacion)
         if fila is None or not motor.generable(fila,datos):
-            motivo=fila['motivo'] if fila else 'La obligación ya no figura en esta consulta.'
+            motivo=fila['motivo'] if fila else 'La obligación no figura en una sola fila de esta consulta.'
             await msg.reply_text(f'Esta fila no se puede generar: {motivo}',reply_markup=botones([('Volver',f'ver:{jid}:0')]))
             return
-        pedido=motor.pedido_generacion(fila,jid)
-        creado=await self.generar_sql(actor,'preparar',**pedido)
+        creado=await self.generar_sql(actor,'preparar',**motor.pedido_generacion(fila,jid))
         if creado is None:
             raise ValueError('fuera_del_estudio')
-        if creado['estado']=='incierto':
-            # La consulta que mira el contador es una relectura de SETI: si es posterior al intento, lo resuelve.
-            resuelto=await self.generar_sql(actor,'resolver',id=creado['id'],lista=jid,**motor.resolucion(fila))
-            if resuelto and resuelto['estado']=='fallida':
-                creado=await self.generar_sql(actor,'preparar',**pedido)
-        await self.generacion(msg,actor,s,creado['id'])
+        await self.generacion(msg,actor,creado['id'])
 
-    async def generacion(self,msg,actor,s,gid):
-        motor=cargar('contabot_vep_mes')
+    async def _vista(self,actor,gid):
         g=await self.generar_sql(actor,'leer',id=gid)
         if g is None:
             raise ValueError('fuera_del_estudio')
-        v=await asyncio.to_thread(motor.vista_generacion,g)
-        elegida=s.setdefault('vep',{}).setdefault(gid,{})
-        elegida.setdefault('entidad',v['entidad'] or v['entidad_sugerida'])
-        elegida['huella']=v['huella']
+        return g,await asyncio.to_thread(cargar('contabot_vep_mes').vista_generacion,g)
+
+    async def generacion(self,msg,actor,gid,n=None):
+        """La tarjeta. La entidad elegida viaja en el botón (no en la sesión) y «Confirmar» lleva el comienzo de la
+        huella de esta oferta: tocar el botón de una tarjeta vieja no confirma la nueva (revisión 4732, hallazgo 3)."""
+        motor=cargar('contabot_vep_mes')
+        _,v=await self._vista(actor,gid)
+        entidades=v['entidades']
+        entidad=entidades[n] if n is not None else (v['entidad'] or v['entidad_sugerida'])
         lineas=[f"Generar VEP · Consulta #{v['lista']}" if v['lista'] else 'Generar VEP',v['mensaje']]
         t=v['tarjeta']
         if t:
@@ -250,35 +250,59 @@ class VepMesFlow:
                 lineas.append(f"Cambió {c['campo']}: {c['antes']} → {c['despues']}")
         if v['numero']:
             lineas.append(f"VEP {v['numero']}")
+        if v['captcha']:
+            lineas.append('ARCA te manda la imagen del CAPTCHA en este chat: respondela ahí y después tocá «Actualizar».')
         opciones=[]
         if v['etapa']=='lista':
-            lineas.append('Entidad de pago: '+(elegida['entidad'] or 'elegí una'))
-            opciones.extend((('✓ ' if e==elegida['entidad'] else '')+e,f'gent:{gid}:{n}') for n,e in enumerate(v['entidades']))
-            if elegida['entidad']:
-                opciones.append(('Confirmar y generar VEP',f'gok:{gid}'))
+            lineas.append('Entidad de pago: '+(entidad or 'elegí una'))
+            if v.get('vence'):
+                lineas.append(f"Esta vista previa vale hasta las {v['vence'][11:16]}.")
+            if not v['habilitada']:
+                lineas.append(motor.NO_HABILITADA)
+            opciones.extend((('✓ ' if e==entidad else '')+e,f'gent:{gid}:{i}') for i,e in enumerate(entidades))
+            if entidad in entidades:
+                opciones.append(('Confirmar y generar VEP',f"gok:{gid}:{entidades.index(entidad)}:{v['ofertas'][entidad][:16]}"))
+        elif v['etapa']=='incierto':
+            if (v['relectura'] or {}).get('etapa') in ('consultando','captcha'):
+                opciones.append(('Actualizar',f'gver:{gid}'))
+            opciones.append(('Volver a consultar SETI',f'grel:{gid}'))
         elif v['etapa'] in ('consultando','captcha','pendiente','generando'):
             opciones.append(('Actualizar',f'gver:{gid}'))
         opciones.append(('Volver','start'))
         await msg.reply_text('\n\n'.join(lineas),reply_markup=botones(opciones))
 
-    async def confirmar_generacion(self,msg,actor,s,gid):
-        motor=cargar('contabot_vep_mes')
-        elegida=s.get('vep',{}).get(gid) or {}
-        g=await self.generar_sql(actor,'leer',id=gid)
-        if g is None:
-            raise ValueError('fuera_del_estudio')
-        v=await asyncio.to_thread(motor.vista_generacion,g)
-        if v['etapa'] in ('pendiente','generando','incierto','confirmado','no_habilitada'):
-            await self.generacion(msg,actor,s,gid)
+    async def confirmar_generacion(self,msg,actor,gid,n,prefijo):
+        """Confirma sólo si la oferta vigente de esa entidad es la de la tarjeta tocada."""
+        _,v=await self._vista(actor,gid)
+        if v['etapa'] in ('pendiente','generando','incierto','confirmado','no_habilitada','cancelada'):
+            await self.generacion(msg,actor,gid)
             return
-        if v['etapa']!='lista' or not elegida.get('huella') or v['huella']!=elegida['huella'] or not elegida.get('entidad'):
-            await msg.reply_text('Los datos cambiaron desde la vista previa. Revisalos y confirmá de nuevo.')
-            await self.generacion(msg,actor,s,gid)
+        entidad=v['entidades'][n]
+        huella=(v['ofertas'] or {}).get(entidad) if v['etapa']=='lista' else None
+        if not huella or not huella.startswith(prefijo):
+            await msg.reply_text('Los datos o la entidad cambiaron desde esta tarjeta. Revisá la tarjeta nueva y confirmá ahí.')
+            await self.generacion(msg,actor,gid,n)
             return
         t=v['tarjeta']
-        await self.generar_sql(actor,'confirmar',id=gid,huella=v['huella'],entidad=elegida['entidad'],
-                               importe=t['importe'],vencimiento=t['vencimiento'])
-        await self.generacion(msg,actor,s,gid)
+        await self.generar_sql(actor,'confirmar',id=gid,huella=huella,entidad=entidad,importe=t['importe'],
+                               vencimiento=t['vencimiento'],previos=v.get('previos') or [])
+        await self.generacion(msg,actor,gid,n)
+
+    async def releer(self,msg,actor,gid):
+        """Conciliación de un incierto (la misma regla que el panel): resuelve con la relectura propia terminada,
+        espera la que está en curso o pide otra."""
+        motor=cargar('contabot_vep_mes')
+        g,v=await self._vista(actor,gid)
+        if v['etapa']!='incierto':
+            await self.generacion(msg,actor,gid)
+            return
+        etapa=(v['relectura'] or {}).get('etapa')
+        if etapa=='resuelta':
+            await self.generar_sql(actor,'resolver',id=gid,lista=g['relectura_lista'],**motor.conciliar(g))
+        elif etapa not in ('consultando','captcha'):
+            if await self.generar_sql(actor,'releer',id=gid) is None:
+                await msg.reply_text('El intento puede seguir en curso en ARCA. Volvé a consultar en unos minutos.')
+        await self.generacion(msg,actor,gid)
 
     @staticmethod
     def clave(actor, msg=None):
