@@ -6,7 +6,7 @@ from base64 import b64decode
 import json
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from urllib.error import HTTPError
@@ -82,6 +82,7 @@ class Seleccion:
     folio: int | None = None
     oferta: str | None = None
     letra: int | None = None   # None: la letra guardada para el libro
+    marcados_pdf: set[int] = field(default_factory=set)
 
 
 class CopiativosFlow:
@@ -256,6 +257,33 @@ class CopiativosFlow:
             state.pagina += 1 if accion == 'siguiente' else -1
             await query.answer()
             await self._opciones(adapter, chat, state)
+        elif state.stage == 'resultados' and accion == 'elegirvarios':
+            state.marcados_pdf.clear()
+            await query.answer()
+            await self._opciones_lote(adapter, chat, state)
+        elif state.stage == 'seleccionar_pdf' and accion in {'pdfsig', 'pdfant', 'pdfvolver'}:
+            await query.answer()
+            if accion == 'pdfvolver':
+                await self._opciones(adapter, chat, state)
+            else:
+                state.pagina += 1 if accion == 'pdfsig' else -1
+                await self._opciones_lote(adapter, chat, state)
+        elif state.stage == 'seleccionar_pdf' and accion.startswith('m') and accion[1:].isascii() and accion[1:].isdigit():
+            indice = int(accion[1:])
+            if not state.pagina * 6 <= indice < min((state.pagina + 1) * 6, len(state.casos)):
+                await query.answer('Elegí un período de esta página.')
+                return
+            self._marcar_periodos(state, indice)
+            await query.answer()
+            await self._opciones_lote(adapter, chat, state)
+        elif ((state.stage == 'seleccionar_pdf' and accion == 'pdfrevisar' and state.marcados_pdf)
+              or (state.stage == 'aceptar_lote_pdf' and accion == 'pdfguardar')):
+            state.stage = 'consultando'
+            await query.answer('Procesando…')
+            await self._procesar_lote(adapter, chat, actor, clave, state, aceptar=accion == 'pdfguardar')
+        elif state.stage == 'aceptar_lote_pdf' and accion == 'pdfeditar':
+            await query.answer()
+            await self._opciones_lote(adapter, chat, state)
         elif state.stage == 'resultados' and accion.startswith('e') and accion[1:].isascii() and accion[1:].isdigit():
             indice = int(accion[1:])
             if not state.pagina * 6 <= indice < min((state.pagina + 1) * 6, len(state.casos)):
@@ -344,8 +372,112 @@ class CopiativosFlow:
             botones.append(('Anterior', 'anterior'))
         if inicio + 6 < len(state.casos):
             botones.append(('Siguiente', 'siguiente'))
+        if any(not caso.get('definitivo') for caso in state.casos):
+            botones.append(('Elegir varios PDF', 'elegirvarios'))
         await self._enviar(adapter, chat, 'Elegí el libro que querés imprimir o configurar.',
                            self._teclado(state, *botones))
+
+    @staticmethod
+    def _periodo_api(caso):
+        mes, anio = caso['periodo'].split('/')
+        return f'{anio}-{mes}'
+
+    def _marcar_periodos(self, state, indice):
+        caso = state.casos[indice]
+        if caso.get('definitivo'):
+            return
+        mes = self._periodo_api(caso)
+        grupo = (caso['id_contribuyente'], caso['libro'])
+        quitar = indice in state.marcados_pdf
+        for i, otro in enumerate(state.casos):
+            if otro.get('definitivo') or (otro['id_contribuyente'], otro['libro']) != grupo:
+                continue
+            periodo = self._periodo_api(otro)
+            if quitar and periodo >= mes:
+                state.marcados_pdf.discard(i)
+            elif not quitar and periodo <= mes:
+                state.marcados_pdf.add(i)
+
+    async def _opciones_lote(self, adapter, chat, state):
+        state.stage = 'seleccionar_pdf'
+        inicio = state.pagina * 6
+        botones = [(f"{'☑' if i in state.marcados_pdf else '☐'} {self._nombre(caso)}", f'm{i}')
+                   for i, caso in enumerate(state.casos[inicio:inicio + 6], inicio) if not caso.get('definitivo')]
+        if inicio:
+            botones.append(('Anterior', 'pdfant'))
+        if inicio + 6 < len(state.casos):
+            botones.append(('Siguiente', 'pdfsig'))
+        if state.marcados_pdf:
+            botones.append((f'Revisar {len(state.marcados_pdf)} PDF', 'pdfrevisar'))
+        botones.append(('Volver a los libros', 'pdfvolver'))
+        await self._enviar(adapter, chat, 'Elegí los períodos a confirmar. Al marcar uno se incluyen los anteriores pendientes de ese libro.',
+                           self._teclado(state, *botones))
+
+    async def _procesar_lote(self, adapter, chat, actor, clave, state, *, aceptar):
+        if aceptar:
+            pedido = {'lote_accion': 'confirmar', 'oferta': state.oferta, 'aceptada': True}
+        else:
+            items = []
+            for i in sorted(state.marcados_pdf):
+                caso = state.casos[i]
+                items.append({'id_contribuyente': caso['id_contribuyente'], 'libro': caso['libro'],
+                              'periodo': self._periodo_api(caso)})
+            pedido = {'lote_accion': 'preparar', 'desde': state.meses[0], 'items': items}
+
+        def consultar():
+            persona = FiscalScope._telegram_id(actor)
+            entrada = _literal(json.dumps(pedido, ensure_ascii=True))
+            filas = self.portal._write_query(
+                f"SELECT json_build_object('ticket',console.fn_copiativos_telegram_lote({persona},"
+                f"{entrada}::jsonb))::text;"
+            )
+            return self.consultar(self.origen, filas[0]['ticket'], impresion=True) if len(filas) == 1 and filas[0].get('ticket') else {}
+
+        try:
+            salida = await asyncio.to_thread(consultar)
+        except (OSError, RuntimeError, ValueError):
+            salida = {}
+        if self.states.get(clave) is not state:
+            return
+        if not salida.get('clave'):
+            if aceptar and (not salida or salida.get('estado') == 'error'):
+                state.stage = 'aceptar_lote_pdf'
+                await self._enviar(adapter, chat, 'El resultado está pendiente de verificar. Se conserva la misma confirmación.',
+                                   self._teclado(state, ('Verificar lote', 'pdfguardar'), ('Volver', 'pdfeditar')))
+            else:
+                await self._enviar(adapter, chat, 'No pude completar la revisión. Volvé a seleccionar los períodos.')
+                await self._opciones_lote(adapter, chat, state)
+            return
+        items = salida.get('items', [])
+        guardados = sum(i['estado'] == 'confirmado' for i in items)
+        pendientes = sum(i['estado'] == 'previa' for i in items)
+        lineas = []
+        for i in items:
+            folios = f"folios {i['desde']} a {i['hasta']}" if i.get('desde') is not None else 'sin numeración'
+            estado = {
+                'previa': f"{i['paginas']} páginas, {folios}",
+                'confirmado': f"Confirmado, {folios}",
+                'confirmado_previo': f"Ya confirmado, {folios}",
+            }.get(i['estado'], _texto(i.get('motivo'), 180))
+            lineas.append(f'{self._nombre(i)} · {estado}')
+        for inicio in range(0, len(lineas), 10):
+            await self._enviar(adapter, chat, '\n'.join(lineas[inicio:inicio + 10]))
+        if aceptar:
+            cerrados = {(i['id_contribuyente'], i['libro'], i['periodo']) for i in items
+                        if i['estado'] in ('confirmado', 'confirmado_previo')}
+            for caso in state.casos:
+                if (caso['id_contribuyente'], caso['libro'], self._periodo_api(caso)) in cerrados:
+                    caso['definitivo'] = True
+            await self._enviar(adapter, chat, f'Se guardaron {guardados} PDF definitivos. Están en Documentos junto con sus Excel.')
+            state.marcados_pdf.clear()
+            await self._opciones(adapter, chat, state)
+        elif pendientes:
+            state.oferta, state.stage = salida['clave'], 'aceptar_lote_pdf'
+            await self._enviar(adapter, chat, f'Confirmar {pendientes} PDF definitivos usa los folios indicados.',
+                               self._teclado(state, (f'Guardar {pendientes} definitivos', 'pdfguardar'),
+                                             ('Volver', 'pdfeditar')))
+        else:
+            await self._opciones_lote(adapter, chat, state)
 
     async def _impresion(self, adapter, chat, actor, clave, state, accion):
         elegido = state.elegido

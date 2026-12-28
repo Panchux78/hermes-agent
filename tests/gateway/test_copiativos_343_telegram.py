@@ -1,5 +1,6 @@
 """Botonera PTB y procedencia nativa con clientes sintéticos, sin servicio Telegram."""
 import asyncio
+import json
 import re
 import time
 from base64 import b64decode
@@ -116,6 +117,71 @@ def test_botonera_nativa_conserva_persona_periodo_y_rechaza_repeticion(monkeypat
         assert '00004-00000021' in respuesta and 'padrón del 13/09/2026' in respuesta and LLAVE not in respuesta
 
     asyncio.run(caso())
+
+
+def test_confirmacion_multiple_revisa_y_envia_una_aceptacion_del_actor():
+    from plugins.platforms.telegram.copiativos_flow import Seleccion
+
+    casos = tuple(dict(id_contribuyente=411, libro="ventas", periodo=f"0{m}/2026",
+                       contribuyente="Cliente de ensayo") for m in (7, 8, 9))
+    casos += (dict(casos[0], id_contribuyente=412, libro="compras", contribuyente="Otro cliente"),)
+    escritos = []
+
+    def emitir(sql):
+        prefijo = f"console.fn_copiativos_telegram_lote({ACTOR},"
+        assert prefijo in sql
+        literal = re.search(r"decode\('([^']+)'", sql.split(prefijo)[1]).group(1)
+        escritos.append(json.loads(b64decode(literal)))
+        return [{"ticket": LLAVE}]
+
+    def consultar(_, ticket, *, impresion):
+        assert ticket == LLAVE and impresion
+        items = []
+        for idx, caso in enumerate(casos):
+            confirmar = escritos[-1]["lote_accion"] == "confirmar"
+            estado = ["confirmado", "fallo", "sin_confirmar", "confirmado"][idx] if confirmar else "previa"
+            items.append(dict(caso, periodo=flow._periodo_api(caso), estado=estado,
+                              desde=idx + 1 if idx < 3 else 1, hasta=idx + 1 if idx < 3 else 1, paginas=1,
+                              motivo={"fallo": "Falló septiembre", "sin_confirmar": "Quedó pendiente"}.get(estado)))
+        return dict(clave=LLAVE, items=items)
+
+    flow = CopiativosFlow(NS(_write_query=emitir), consultar=consultar)
+    bot = NS(send_message=AsyncMock(), send_document=AsyncMock())
+    adapter = NS(_bot=bot)
+    state = Seleccion("inicio", time.monotonic(), "resultados", meses=("2026-07", "2026-08", "2026-09"), casos=casos)
+    flow.states[flow._key(ACTOR, None, ACTOR)] = state
+
+    def teclado():
+        return bot.send_message.await_args.kwargs["reply_markup"]
+
+    async def tocar(data, actor=ACTOR):
+        query = NS(from_user=NS(id=actor), answer=AsyncMock(), message=NS(message_thread_id=None))
+        await flow.callback(adapter, query, data, dict(chat_id=ACTOR, chat_type="private"))
+
+    async def prueba():
+        await tocar("cv:elegirvarios:inicio")
+        await tocar(_boton(teclado(), "cv:m2:"))
+        assert state.marcados_pdf == {0, 1, 2}
+        await tocar(_boton(teclado(), "cv:m3:"))
+        assert escritos == []
+        await tocar(_boton(teclado(), "cv:pdfrevisar:"))
+        pedido = escritos[0]
+        assert pedido["lote_accion"] == "preparar"
+        assert [x["periodo"] for x in pedido["items"]] == ["2026-07", "2026-08", "2026-09", "2026-07"]
+        assert "definitivos usa los folios" in bot.send_message.await_args.kwargs["text"]
+        assert "folios 3 a 3" in bot.send_message.await_args_list[-2].kwargs["text"]
+        aceptar = _boton(teclado(), "cv:pdfguardar:")
+        await tocar(aceptar, ACTOR + 1)
+        assert len(escritos) == 1
+        await tocar(aceptar)
+        await tocar(aceptar)
+        assert escritos[1:] == [dict(lote_accion="confirmar", oferta=LLAVE, aceptada=True)]
+        assert "Se guardaron 2 PDF definitivos" in bot.send_message.await_args_list[-2].kwargs["text"]
+        assert "Quedó pendiente" in bot.send_message.await_args_list[-3].kwargs["text"]
+        assert [bool(c.get("definitivo")) for c in state.casos] == [True, False, False, True]
+        bot.send_document.assert_not_awaited()
+
+    asyncio.run(prueba())
 
 
 def test_denegacion_no_carga_cartera_ni_emite_boleto():
