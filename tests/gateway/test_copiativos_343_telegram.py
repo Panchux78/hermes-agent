@@ -201,6 +201,49 @@ def test_denegacion_no_carga_cartera_ni_emite_boleto():
     db._write_query.assert_not_called()
 
 
+@pytest.mark.parametrize('con_folios', [False, True])
+def test_revision_avisa_que_se_suma_un_periodo_y_marca_solo_ese(con_folios):
+    from plugins.platforms.telegram.copiativos_flow import Seleccion
+
+    casos = tuple(dict(id_contribuyente=411, libro='ventas', periodo=f'0{mes}/2026',
+                       contribuyente='Cliente de ensayo') for mes in (8, 9))
+    escritos = []
+
+    def emitir(sql):
+        literal = re.search(r"decode\('([^']+)'", sql).group(1)
+        escritos.append(json.loads(b64decode(literal)))
+        return [{'ticket': LLAVE}]
+
+    def consultar(_, ticket, *, impresion):
+        assert ticket == LLAVE and impresion
+        return dict(clave=LLAVE, items=[
+            dict(casos[0], periodo=f'2026-0{mes}', estado='previa', paginas=1,
+                 desde=mes if con_folios else None, hasta=mes if con_folios else None)
+            for mes in (7, 8, 9)
+        ])
+
+    flow = CopiativosFlow(NS(_write_query=emitir), consultar=consultar)
+    bot = NS(send_message=AsyncMock(), send_document=AsyncMock())
+    adapter = NS(_bot=bot)
+    state = Seleccion('inicio', time.monotonic(), 'seleccionar_pdf', meses=('2026-08', '2026-09'), casos=casos)
+    state.marcados_pdf.update((0, 1))
+    clave = flow._key(ACTOR, None, ACTOR)
+    flow.states[clave] = state
+    asyncio.run(flow._procesar_lote(adapter, ACTOR, ACTOR, clave, state, aceptar=False))
+    assert escritos == [dict(lote_accion='preparar', desde='2026-08', items=[
+        dict(id_contribuyente=411, libro='ventas', periodo=f'2026-0{mes}') for mes in (8, 9)
+    ])]
+    causa = 'para no dejar huecos de folios' if con_folios else 'para mantener el orden del libro'
+    aviso, filas, confirmar = [llamada.kwargs['text'] for llamada in bot.send_message.await_args_list]
+    assert aviso == f'Elegiste 2. Se suma 1 período anterior sin confirmar, {causa}.'
+    anterior, elegido, otro = filas.splitlines()
+    assert '2026-07' in anterior and 'Anterior pendiente' in anterior
+    assert 'Anterior pendiente' not in elegido + otro
+    final = 'usa los folios indicados' if con_folios else 'guarda los libros sin numeración'
+    assert confirmar == f'Confirmar 3 PDF definitivos {final}.'
+    bot.send_document.assert_not_awaited()
+
+
 def test_copiativos_es_la_ultima_entrada_de_arca_preparar():
     from plugins.platforms.telegram.menu_buttons import ARCA_PREPARAR
 

@@ -450,7 +450,22 @@ class CopiativosFlow:
             return
         items = salida.get('items', [])
         guardados = sum(i['estado'] == 'confirmado' for i in items)
-        pendientes = sum(i['estado'] == 'previa' for i in items)
+        por_confirmar = [i for i in items if i['estado'] == 'previa']
+        pendientes = len(por_confirmar)
+
+        def referencia(item):
+            return item['id_contribuyente'], item['libro'], item['periodo']
+
+        pedidos = {referencia(i) for i in pedido.get('items', ())}
+        agregados = [i for i in items if not aceptar and referencia(i) not in pedidos]
+        claves_agregadas = {referencia(i) for i in agregados}
+        if agregados:
+            cantidad = len(agregados)
+            periodos = 'Se suma 1 período anterior' if cantidad == 1 else f'Se suman {cantidad} períodos anteriores'
+            motivo = ('para no dejar huecos de folios' if any(i.get('desde') is not None for i in agregados)
+                      else 'para mantener el orden del libro')
+            await self._enviar(adapter, chat, f'Elegiste {len(pedidos)}. {periodos} sin confirmar, {motivo}.')
+
         lineas = []
         for i in items:
             folios = f"folios {i['desde']} a {i['hasta']}" if i.get('desde') is not None else 'sin numeración'
@@ -459,11 +474,12 @@ class CopiativosFlow:
                 'confirmado': f"Confirmado, {folios}",
                 'confirmado_previo': f"Ya confirmado, {folios}",
             }.get(i['estado'], _texto(i.get('motivo'), 180))
-            lineas.append(f'{self._nombre(i)} · {estado}')
+            marca = ' · Anterior pendiente' if referencia(i) in claves_agregadas else ''
+            lineas.append(f'{self._nombre(i)}{marca} · {estado}')
         for inicio in range(0, len(lineas), 10):
             await self._enviar(adapter, chat, '\n'.join(lineas[inicio:inicio + 10]))
         if aceptar:
-            cerrados = {(i['id_contribuyente'], i['libro'], i['periodo']) for i in items
+            cerrados = {referencia(i) for i in items
                         if i['estado'] in ('confirmado', 'confirmado_previo')}
             for caso in state.casos:
                 if (caso['id_contribuyente'], caso['libro'], self._periodo_api(caso)) in cerrados:
@@ -473,7 +489,9 @@ class CopiativosFlow:
             await self._opciones(adapter, chat, state)
         elif pendientes:
             state.oferta, state.stage = salida['clave'], 'aceptar_lote_pdf'
-            await self._enviar(adapter, chat, f'Confirmar {pendientes} PDF definitivos usa los folios indicados.',
+            detalle = ('usa los folios indicados' if any(i.get('desde') is not None for i in por_confirmar)
+                       else 'guarda los libros sin numeración')
+            await self._enviar(adapter, chat, f'Confirmar {pendientes} PDF definitivos {detalle}.',
                                self._teclado(state, (f'Guardar {pendientes} definitivos', 'pdfguardar'),
                                              ('Volver', 'pdfeditar')))
         else:
