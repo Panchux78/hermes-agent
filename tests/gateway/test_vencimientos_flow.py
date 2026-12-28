@@ -129,6 +129,7 @@ class VencimientosConversationTests(unittest.IsolatedAsyncioTestCase):
         def generate(kind, output, contributor_id, slug, rows):
             self.assertEqual(rows, live)
             output.write_bytes(b"xlsx")
+            return len(rows)
 
         with (patch.object(flow, "_calendar", side_effect=[[],live]),
               patch.object(flow, "_source_calendar", return_value=live) as source,
@@ -180,6 +181,7 @@ class VencimientosConversationTests(unittest.IsolatedAsyncioTestCase):
         def generate(kind, output, contributor_id, slug, given_rows):
             self.assertEqual((kind, contributor_id, slug, given_rows), ("xlsx", 9, "cliente-demo", rows))
             output.write_bytes(b"xlsx")
+            return len(given_rows)
 
         with patch.object(flow, "_calendar", return_value=rows), patch.object(flow, "_generate", side_effect=generate):
             handled = await flow.callback(adapter, query, "ve:format:abc:xlsx", 10, None, "123")
@@ -217,6 +219,7 @@ class VencimientosConversationTests(unittest.IsolatedAsyncioTestCase):
 
         def generate(kind, output, contributor_id, slug, given_rows):
             output.write_bytes(b"ics")
+            return len(given_rows)
 
         adapter = SimpleNamespace(send_document=AsyncMock(return_value=SimpleNamespace(success=True)))
         base = "cliente-demo-vencimientos-arca-2026-12-a-2027-01"
@@ -252,6 +255,7 @@ class VencimientosConversationTests(unittest.IsolatedAsyncioTestCase):
 
         def generate(kind, output, contributor_id, slug, given_rows):
             output.write_bytes(b"xlsx")
+            return len(given_rows)
 
         with patch.object(flow, "_calendar", return_value=[{"fecha": "2026-09-18"}]), \
                 patch.object(flow, "_generate", side_effect=generate):

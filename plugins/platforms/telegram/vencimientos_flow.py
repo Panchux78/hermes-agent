@@ -256,7 +256,7 @@ class VencimientosFlow:
         await method(text, reply_markup=self._formats(state.nonce))
 
     def _generate(self, kind: str, output: Path, contributor_id: int, slug: str,
-                  rows: list[dict[str, Any]]) -> None:
+                  rows: list[dict[str, Any]]) -> int:
         python = self.runtime_python
         # #200: el mismo exportador que usa el panel (ContaBot lib/contabot_vencimientos.py, publicado).
         script = ruta_compartida("contabot_vencimientos")
@@ -272,6 +272,11 @@ class VencimientosFlow:
         )
         if run.returncode or not output.is_file() or output.is_symlink() or output.stat().st_size == 0:
             raise RuntimeError("vencimientos_export_failed")
+        resultado = json.loads(run.stdout)
+        visibles = resultado.get("filas_visibles", resultado.get("rows"))
+        if type(visibles) is not int or not 0 < visibles <= len(rows):
+            raise RuntimeError("vencimientos_export_invalid_count")
+        return visibles
 
     async def _deliver(self, adapter, chat_id, thread_id, telegram_id: int,
                        state: State, kind: str) -> None:
@@ -286,7 +291,7 @@ class VencimientosFlow:
             raise LookupError('sin_vencimientos_publicados')
         with tempfile.TemporaryDirectory(prefix="contabot-vencimientos-") as directory:
             output = Path(directory) / f"{state.contributor_slug}-vencimientos-arca.{kind}"
-            await asyncio.to_thread(
+            visibles = await asyncio.to_thread(
                 self._generate, kind, output, state.contributor_id,
                 state.contributor_slug, rows,
             )
@@ -296,7 +301,7 @@ class VencimientosFlow:
             result = await adapter.send_document(
                 chat_id=str(chat_id), file_path=str(output),
                 file_name=nombre_guardado(guardado, output.name),
-                caption=f"Vencimientos · {state.contributor_name} · {len(rows)} registro(s).",
+                caption=f"Vencimientos · {state.contributor_name} · {visibles} registro(s).",
                 metadata=metadata,
             )
             if not getattr(result, "success", False):
