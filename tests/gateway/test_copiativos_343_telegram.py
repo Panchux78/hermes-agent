@@ -244,6 +244,59 @@ def test_revision_avisa_que_se_suma_un_periodo_y_marca_solo_ese(con_folios):
     bot.send_document.assert_not_awaited()
 
 
+def test_revision_mixta_distingue_orden_y_folios():
+    from plugins.platforms.telegram.copiativos_flow import Seleccion
+
+    casos = tuple(dict(id_contribuyente=411, libro=libro, periodo='09/2026',
+                       contribuyente='Cliente de ensayo') for libro in ('compras', 'ventas'))
+    escritos = []
+
+    def emitir(sql):
+        literal = re.search(r"decode\('([^']+)'", sql).group(1)
+        escritos.append(json.loads(b64decode(literal)))
+        return [{'ticket': LLAVE}]
+
+    def consultar(_, ticket, *, impresion):
+        assert ticket == LLAVE and impresion
+        return dict(clave=LLAVE, items=[
+            dict(caso, periodo=f'2026-0{mes}', estado='previa', paginas=1,
+                 desde=mes if caso['libro'] == 'ventas' else None,
+                 hasta=mes if caso['libro'] == 'ventas' else None)
+            for caso in casos for mes in (8, 9)
+        ])
+
+    flow = CopiativosFlow(NS(_write_query=emitir), consultar=consultar)
+    bot = NS(send_message=AsyncMock(), send_document=AsyncMock())
+    adapter = NS(_bot=bot)
+    state = Seleccion('inicio', time.monotonic(), 'seleccionar_pdf', meses=('2026-09',), casos=casos)
+    state.marcados_pdf.update((0, 1))
+    clave = flow._key(ACTOR, None, ACTOR)
+    flow.states[clave] = state
+
+    async def prueba():
+        await flow._procesar_lote(adapter, ACTOR, ACTOR, clave, state, aceptar=False)
+        aviso, filas, confirmar = [llamada.kwargs['text'] for llamada in bot.send_message.await_args_list]
+        assert aviso == ('Elegiste 2. Se suman 2 períodos anteriores sin confirmar, para mantener el orden de cada libro. '
+                         'En los libros numerados, también se evitan huecos de folios.')
+        compras, compras_elegida, ventas, ventas_elegida = filas.splitlines()
+        assert 'Compras' in compras and '2026-08 · Anterior pendiente · 1 páginas, sin numeración' in compras
+        assert 'Ventas' in ventas and '2026-08 · Anterior pendiente · 1 páginas, folios 8 a 8' in ventas
+        assert 'Anterior pendiente' not in compras_elegida + ventas_elegida
+        assert confirmar == 'Confirmar 4 PDF definitivos usa los folios indicados en los libros numerados.'
+        teclado = bot.send_message.await_args.kwargs['reply_markup']
+        assert _boton(teclado, 'cv:pdfguardar:')
+        query = NS(from_user=NS(id=ACTOR), answer=AsyncMock(), message=NS(message_thread_id=None))
+        await flow.callback(adapter, query, _boton(teclado, 'cv:pdfeditar:'),
+                            dict(chat_id=ACTOR, chat_type='private'))
+
+    asyncio.run(prueba())
+    assert escritos == [dict(lote_accion='preparar', desde='2026-09', items=[
+        dict(id_contribuyente=411, libro=libro, periodo='2026-09') for libro in ('compras', 'ventas')
+    ])]
+    assert state.stage == 'seleccionar_pdf'
+    bot.send_document.assert_not_awaited()
+
+
 def test_copiativos_es_la_ultima_entrada_de_arca_preparar():
     from plugins.platforms.telegram.menu_buttons import ARCA_PREPARAR
 

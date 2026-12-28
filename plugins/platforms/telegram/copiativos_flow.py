@@ -462,8 +462,14 @@ class CopiativosFlow:
         if agregados:
             cantidad = len(agregados)
             periodos = 'Se suma 1 período anterior' if cantidad == 1 else f'Se suman {cantidad} períodos anteriores'
-            motivo = ('para no dejar huecos de folios' if any(i.get('desde') is not None for i in agregados)
-                      else 'para mantener el orden del libro')
+            con_folios = sum(i.get('desde') is not None for i in agregados)
+            if not con_folios:
+                motivo = 'para mantener el orden del libro'
+            elif con_folios == cantidad:
+                motivo = 'para no dejar huecos de folios'
+            else:
+                motivo = ('para mantener el orden de cada libro. '
+                          'En los libros numerados, también se evitan huecos de folios')
             await self._enviar(adapter, chat, f'Elegiste {len(pedidos)}. {periodos} sin confirmar, {motivo}.')
 
         lineas = []
@@ -489,8 +495,13 @@ class CopiativosFlow:
             await self._opciones(adapter, chat, state)
         elif pendientes:
             state.oferta, state.stage = salida['clave'], 'aceptar_lote_pdf'
-            detalle = ('usa los folios indicados' if any(i.get('desde') is not None for i in por_confirmar)
-                       else 'guarda los libros sin numeración')
+            con_folios = sum(i.get('desde') is not None for i in por_confirmar)
+            if not con_folios:
+                detalle = 'guarda los libros sin numeración'
+            elif con_folios == pendientes:
+                detalle = 'usa los folios indicados'
+            else:
+                detalle = 'usa los folios indicados en los libros numerados'
             await self._enviar(adapter, chat, f'Confirmar {pendientes} PDF definitivos {detalle}.',
                                self._teclado(state, (f'Guardar {pendientes} definitivos', 'pdfguardar'),
                                              ('Volver', 'pdfeditar')))
