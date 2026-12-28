@@ -25,6 +25,13 @@ _MAXIMO = 60
 _PERMISOS = ('contribuyentes.ver', 'documentos.ver', 'operaciones.ejecutar')
 _LIBROS = {'compras': ('compras',), 'ventas': ('ventas',), 'ambos': ('compras', 'ventas')}
 _TITULO = 'Hechos contables'
+# Lo que falta se busca con las consultas que ya están en el menú (#342).
+_BUSQUEDAS = {
+    'f931': (('Buscar F.931', 'pi:f931'),),
+    'ddjj_iva': (('Buscar DDJJ de IVA', 'pi:ddjj'),),
+    'libros': (('Buscar libros de Portal IVA', 'pi:lote'),),
+    'iibb': (('Buscar IIBB en SIFERE', 'dj:lote'), ('Buscar IIBB en AGIP', 'ad:start')),
+}
 
 
 class _SinRedireccion(HTTPRedirectHandler):
@@ -277,9 +284,13 @@ class HechosContablesFlow:
                 return
             state.oferta = str(UUID(previo['oferta']))
             state.stage = 'previa'
+            detalle, busquedas = _faltantes(previo)
+            teclado = self._teclado(state, ('Confirmar y generar los libros', 'generar'))
+            if busquedas:
+                teclado = InlineKeyboardMarkup([*busquedas, *teclado.inline_keyboard])
             await self._enviar(adapter, chat, f"{previo['asientos']} asientos · {previo['pendientes']} pendientes · "
-                               f"{previo['excluidos']} excluidos. Los cuatro Excel quedarán en Documentos.",
-                               self._teclado(state, ('Confirmar y generar los libros', 'generar')))
+                               f"{previo['excluidos']} excluidos. Los cuatro Excel quedarán en Documentos.{detalle}",
+                               teclado)
         elif state.stage == 'previa' and accion == 'generar':
             state.stage = 'consultando'
             await query.answer('Generando los archivos…')
@@ -367,6 +378,24 @@ class HechosContablesFlow:
             teclado = None
         for n, mensaje in enumerate(mensajes, 1):
             await self._enviar(adapter, chat, mensaje, teclado if n == len(mensajes) else None)
+
+
+def _faltantes(previo):
+    filas = previo.get('faltantes') or []
+    lineas = []
+    for f in filas[:15]:
+        meses = f['periodos']
+        lineas.append(f"• {f['etiqueta']} · {meses[0] if len(meses) == 1 else f'{meses[0]} a {meses[-1]}'} · {f['cliente_nombre'][:60]}")
+    if len(filas) > 15:
+        lineas.append(f'• Y {len(filas) - 15} más.')
+    texto = ('\n\nFalta guardar:\n' + '\n'.join(lineas)
+             + '\n\nBuscalo con estos botones y después volvé a abrir Hechos contables.') if lineas else ''
+    fuentes = {f['fuente'] for f in filas}
+    botones = [[InlineKeyboardButton(rotulo, callback_data=dato)]
+               for fuente, opciones in _BUSQUEDAS.items() if fuente in fuentes for rotulo, dato in opciones]
+    if previo.get('cuentas_por_elegir'):
+        texto += '\n\nHay cuentas por elegir: se eligen en el panel, en Libros contables.'
+    return texto, botones
 
 
 def _mensajes(resultado):

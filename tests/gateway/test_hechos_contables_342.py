@@ -181,3 +181,34 @@ def test_libros_contables_confirman_una_vez_y_solo_descargan_archivos_ofrecidos(
             chat_id=ACTOR, document=b'PKxlsx-sintetico', filename='diario.xlsx')
 
     asyncio.run(caso())
+
+
+def test_la_previa_ofrece_buscar_lo_que_falta_con_las_consultas_del_menu():
+    from time import monotonic
+    from plugins.platforms.telegram.hechos_contables_flow import Seleccion
+    from plugins.platforms.telegram import menu_buttons
+
+    bot = NS(send_message=AsyncMock())
+    falta = lambda fuente, *meses: {'cliente_nombre': 'Cliente de ensayo', 'fuente': fuente,
+                                    'etiqueta': fuente.upper(), 'periodos': list(meses)}
+    previo = {'oferta': LLAVE, 'asientos': 3, 'pendientes': 2, 'excluidos': 0, 'cuentas_por_elegir': [{}],
+              'faltantes': [falta('f931', '01/2026'), falta('iibb', '01/2026', '02/2026')]}
+
+    async def previa(respuesta):
+        flow = HechosContablesFlow(NS(), consultar=lambda *a, **k: respuesta)
+        flow._ticket_lectura = lambda *args: [{'ticket': LLAVE}]
+        flow.states[(str(ACTOR), '', str(ACTOR))] = Seleccion('ensayo', monotonic(), stage='modo', libros=('ventas',))
+        query = NS(from_user=NS(id=ACTOR), message=NS(message_thread_id=None), answer=AsyncMock())
+        await flow.callback(NS(_bot=bot), query, 'hc:B:ensayo', {'chat_id': ACTOR, 'chat_type': 'private'})
+        enviado = bot.send_message.await_args.kwargs
+        return enviado['text'], [b.callback_data for fila in enviado['reply_markup'].inline_keyboard for b in fila]
+
+    texto, botones = asyncio.run(previa(previo))
+    assert botones == ['pi:f931', 'dj:lote', 'ad:start', 'hc:generar:ensayo', 'hc:cancel:ensayo']
+    assert 'IIBB · 01/2026 a 02/2026 · Cliente de ensayo' in texto and 'se eligen en el panel' in texto
+    fuente_menu = open(menu_buttons.__file__).read()
+    assert all(f"'{b}'" in fuente_menu for b in botones[:3])
+    # Sin faltantes la previa queda igual que antes.
+    texto, botones = asyncio.run(previa({'oferta': LLAVE, 'asientos': 3, 'pendientes': 0, 'excluidos': 0}))
+    assert texto == '3 asientos · 0 pendientes · 0 excluidos. Los cuatro Excel quedarán en Documentos.'
+    assert botones == ['hc:generar:ensayo', 'hc:cancel:ensayo']
