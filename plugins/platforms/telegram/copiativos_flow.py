@@ -83,6 +83,7 @@ class Seleccion:
     oferta: str | None = None
     letra: int | None = None   # None: la letra guardada para el libro
     marcados_pdf: set[int] = field(default_factory=set)
+    numeracion_corrida: bool = False
 
 
 class CopiativosFlow:
@@ -305,6 +306,10 @@ class CopiativosFlow:
             await query.answer()
             await self._enviar(adapter, chat, 'Ingresá el último folio usado o escribí «sin numeración».',
                                self._teclado(state))
+        elif state.stage == 'aceptar' and accion == 'pdfvolveruno':
+            state.numeracion_corrida = False
+            await query.answer()
+            await self._menu_libro(adapter, chat, state)
         elif (state.stage == 'opciones' and accion in {'cfg', 'pdf', 'xls'}) or (state.stage == 'aceptar' and accion == 'aceptar'):
             state.stage = 'consultando'
             await query.answer('Procesando…')
@@ -386,19 +391,13 @@ class CopiativosFlow:
         caso = state.casos[indice]
         if caso.get('definitivo'):
             return
-        mes = self._periodo_api(caso)
-        grupo = (caso['id_contribuyente'], caso['libro'])
-        quitar = indice in state.marcados_pdf
-        for i, otro in enumerate(state.casos):
-            if otro.get('definitivo') or (otro['id_contribuyente'], otro['libro']) != grupo:
-                continue
-            periodo = self._periodo_api(otro)
-            if quitar and periodo >= mes:
-                state.marcados_pdf.discard(i)
-            elif not quitar and periodo <= mes:
-                state.marcados_pdf.add(i)
+        if indice in state.marcados_pdf:
+            state.marcados_pdf.remove(indice)
+        else:
+            state.marcados_pdf.add(indice)
 
     async def _opciones_lote(self, adapter, chat, state):
+        state.numeracion_corrida = False
         state.stage = 'seleccionar_pdf'
         inicio = state.pagina * 6
         botones = [(f"{'☑' if i in state.marcados_pdf else '☐'} {self._nombre(caso)}", f'm{i}')
@@ -410,12 +409,14 @@ class CopiativosFlow:
         if state.marcados_pdf:
             botones.append((f'Revisar {len(state.marcados_pdf)} PDF', 'pdfrevisar'))
         botones.append(('Volver a los libros', 'pdfvolver'))
-        await self._enviar(adapter, chat, 'Elegí los períodos a confirmar. Al marcar uno se incluyen los anteriores pendientes de ese libro.',
+        await self._enviar(adapter, chat, 'Elegí los períodos a confirmar. Se guardan sólo los períodos que marques.',
                            self._teclado(state, *botones))
 
     async def _procesar_lote(self, adapter, chat, actor, clave, state, *, aceptar):
         if aceptar:
             pedido = {'lote_accion': 'confirmar', 'oferta': state.oferta, 'aceptada': True}
+            if state.numeracion_corrida:
+                pedido['numeracion_corrida'] = True
         else:
             items = []
             for i in sorted(state.marcados_pdf):
@@ -456,21 +457,10 @@ class CopiativosFlow:
         def referencia(item):
             return item['id_contribuyente'], item['libro'], item['periodo']
 
-        pedidos = {referencia(i) for i in pedido.get('items', ())}
-        agregados = [i for i in items if not aceptar and referencia(i) not in pedidos]
-        claves_agregadas = {referencia(i) for i in agregados}
-        if agregados:
-            cantidad = len(agregados)
-            periodos = 'Se suma 1 período anterior' if cantidad == 1 else f'Se suman {cantidad} períodos anteriores'
-            con_folios = sum(i.get('desde') is not None for i in agregados)
-            if not con_folios:
-                motivo = 'para mantener el orden del libro'
-            elif con_folios == cantidad:
-                motivo = 'para no dejar huecos de folios'
-            else:
-                motivo = ('para mantener el orden de cada libro. '
-                          'En los libros numerados, también se evitan huecos de folios')
-            await self._enviar(adapter, chat, f'Elegiste {len(pedidos)}. {periodos} sin confirmar, {motivo}.')
+        if not aceptar and {referencia(i) for i in items} != {referencia(i) for i in pedido['items']}:
+            await self._enviar(adapter, chat, 'La revisión no coincide con los períodos elegidos. Volvé a prepararla.')
+            await self._opciones_lote(adapter, chat, state)
+            return
 
         lineas = []
         for i in items:
@@ -480,8 +470,7 @@ class CopiativosFlow:
                 'confirmado': f"Confirmado, {folios}",
                 'confirmado_previo': f"Ya confirmado, {folios}",
             }.get(i['estado'], _texto(i.get('motivo'), 180))
-            marca = ' · Anterior pendiente' if referencia(i) in claves_agregadas else ''
-            lineas.append(f'{self._nombre(i)}{marca} · {estado}')
+            lineas.append(f'{self._nombre(i)} · {estado}')
         for inicio in range(0, len(lineas), 10):
             await self._enviar(adapter, chat, '\n'.join(lineas[inicio:inicio + 10]))
         if aceptar:
@@ -502,9 +491,16 @@ class CopiativosFlow:
                 detalle = 'usa los folios indicados'
             else:
                 detalle = 'usa los folios indicados en los libros numerados'
+            advertencias = [f'{self._nombre(i)}: {_meses_pendientes(i)}' for i in por_confirmar
+                            if i.get('desde') is not None and i.get('pendientes_anteriores')]
+            state.numeracion_corrida = bool(advertencias)
+            if state.numeracion_corrida:
+                await self._enviar(adapter, chat, _AVISO_NUMERACION_CORRIDA)
+                for inicio in range(0, len(advertencias), 10):
+                    await self._enviar(adapter, chat, 'Meses anteriores sin cerrar:\n' + '\n'.join(advertencias[inicio:inicio + 10]))
+            boton = 'Acepto la numeración corrida y guardo' if state.numeracion_corrida else f'Guardar {pendientes} definitivos'
             await self._enviar(adapter, chat, f'Confirmar {pendientes} PDF definitivos {detalle}.',
-                               self._teclado(state, (f'Guardar {pendientes} definitivos', 'pdfguardar'),
-                                             ('Volver', 'pdfeditar')))
+                               self._teclado(state, (boton, 'pdfguardar'), ('Volver', 'pdfeditar')))
         else:
             await self._opciones_lote(adapter, chat, state)
 
@@ -512,7 +508,10 @@ class CopiativosFlow:
         elegido = state.elegido
         if accion == 'aceptar':
             pedido = {'oferta': state.oferta}
+            if state.numeracion_corrida:
+                pedido['numeracion_corrida'] = True
         else:
+            state.numeracion_corrida = False
             mes, anio = elegido['periodo'].split('/')
             pedido = {'id_contribuyente': elegido['id_contribuyente'], 'libro': elegido['libro'],
                       'periodo': f'{anio}-{mes}',
@@ -561,10 +560,18 @@ class CopiativosFlow:
                 rango = f"Folios {salida['desde']} a {salida['hasta']}." if salida.get('desde') else 'Sin numeración.'
                 texto = (f"Presentación {salida['secuencia']}. {salida['paginas']} páginas con letra {salida.get('letra')}. "
                          f"{rango} Se guardan el PDF definitivo y el Excel editable.")
-                boton = 'Confirmar PDF definitivo'
+                state.numeracion_corrida = salida.get('desde') is not None and bool(salida.get('pendientes_anteriores'))
+                if state.numeracion_corrida:
+                    texto += f'\n\n{_AVISO_NUMERACION_CORRIDA}\nMeses anteriores sin cerrar: {_meses_pendientes(salida)}.'
+                    boton = 'Acepto la numeración corrida y guardo'
+                else:
+                    boton = 'Confirmar PDF definitivo'
             if detalle_formato := _texto(salida.get('detalle_formato'), 180):
                 texto = f"{detalle_formato} {texto}"
-            await self._enviar(adapter, chat, f"{self._nombre(elegido)}\n{texto}", self._teclado(state, (boton, 'aceptar')))
+            botones = [(boton, 'aceptar')]
+            if state.numeracion_corrida:
+                botones.append(('Volver', 'pdfvolveruno'))
+            await self._enviar(adapter, chat, f"{self._nombre(elegido)}\n{texto}", self._teclado(state, *botones))
             return
         if salida.get('codigo') == 'confirmada':
             if salida.get('pdf'):
@@ -605,6 +612,11 @@ class CopiativosFlow:
 
 
 _LETRAS = (None, 6, 7, 8, 9, 10, 11, 12)
+_AVISO_NUMERACION_CORRIDA = 'Quedan meses anteriores sin cerrar, la numeración quedará corrida.'
+
+
+def _meses_pendientes(item):
+    return ', '.join('/'.join(mes.split('-')[::-1]) for mes in item['pendientes_anteriores'])
 
 
 def _texto(valor, maximo=180):
