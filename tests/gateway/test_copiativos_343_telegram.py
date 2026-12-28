@@ -170,6 +170,7 @@ def test_confirmacion_multiple_revisa_y_envia_una_aceptacion_del_actor():
         await tocar(_boton(teclado(), "cv:pdfrevisar:"))
         pedido = escritos[0]
         assert pedido["lote_accion"] == "preparar"
+        assert pedido["seleccion_explicita"] is True
         assert [x["periodo"] for x in pedido["items"]] == ["2026-07", "2026-08", "2026-09", "2026-07"]
         assert "definitivos usa los folios" in bot.send_message.await_args.kwargs["text"]
         assert "folios 3 a 3" in bot.send_message.await_args_list[-2].kwargs["text"]
@@ -258,7 +259,7 @@ def test_revision_confirma_solo_lo_elegido_y_pide_numeracion_si_corresponde(con_
         await flow.callback(adapter, query, _boton(teclado, 'cv:pdfguardar:'), dict(chat_id=ACTOR, chat_type='private'))
 
     asyncio.run(recorrido())
-    pedido = dict(lote_accion='preparar', desde='2026-09', items=[
+    pedido = dict(lote_accion='preparar', desde='2026-09', seleccion_explicita=True, items=[
         dict(id_contribuyente=411, libro=libro, periodo='2026-09') for libro in ('compras', 'ventas')])
     confirmacion = dict(lote_accion='confirmar', oferta=LLAVE, aceptada=True)
     if con_folios:

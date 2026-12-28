@@ -423,7 +423,7 @@ class CopiativosFlow:
                 caso = state.casos[i]
                 items.append({'id_contribuyente': caso['id_contribuyente'], 'libro': caso['libro'],
                               'periodo': self._periodo_api(caso)})
-            pedido = {'lote_accion': 'preparar', 'desde': state.meses[0], 'items': items}
+            pedido = {'lote_accion': 'preparar', 'desde': state.meses[0], 'items': items, 'seleccion_explicita': True}
 
         def consultar():
             persona = FiscalScope._telegram_id(actor)
