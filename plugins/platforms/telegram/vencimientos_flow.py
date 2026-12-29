@@ -116,7 +116,7 @@ class VencimientosFlow:
 
     def _calendar(self, telegram_id: int, contributor_id: int) -> list[dict[str, Any]]:
         return self._query(f"""
-          SELECT json_build_object('id_impuesto',id_impuesto,'impuesto',impuesto,
+          SELECT json_build_object('id_estudio',id_estudio,'id_impuesto',id_impuesto,'impuesto',impuesto,
                  'id_concepto',id_concepto,'concepto',concepto,'periodo',periodo,
                  'anticipo_cuota',anticipo_cuota,'tipo',tipo_operacion,
                  'fecha',to_char(fecha_vencimiento,'YYYY-MM-DD'),
